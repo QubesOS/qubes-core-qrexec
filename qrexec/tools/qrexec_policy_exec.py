@@ -27,18 +27,13 @@ import asyncio
 import subprocess
 from typing import Optional, List, Union, Dict, Type
 
-from .. import DEFAULT_POLICY, QREXEC_CLIENT, POLICYPATH, RUNTIME_POLICY_PATH
+from .. import QREXEC_CLIENT, POLICYPATH, RUNTIME_POLICY_PATH
 from .. import exc
 from .. import utils
 from ..policy import parser
 from ..policy.utils import PolicyCache
 from ..server import call_socket_service
 from ..utils import FullSystemInfo
-
-
-def create_default_policy(service_name):
-    with open(str(POLICYPATH / service_name), "w", encoding="utf-8") as policy:
-        policy.write(DEFAULT_POLICY)
 
 
 class JustEvaluateAllowResolution(parser.AllowResolution):
