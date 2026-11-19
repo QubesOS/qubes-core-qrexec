@@ -48,13 +48,6 @@ class PolicySyntaxError(AccessDenied):
         super().__init__(f"{filepath or '<unknown>'}:{lineno}: {msg}")
 
 
-class PolicyNotFound(AccessDenied):
-    """Policy was not found for this service"""
-
-    def __init__(self, service_name: str):
-        super().__init__("Policy not found for service {}".format(service_name))
-
-
 class RequestError(AccessDenied):
     """Raised if Request instantiation fails validation."""
 
