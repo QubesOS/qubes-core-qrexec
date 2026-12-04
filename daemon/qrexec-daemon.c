@@ -557,6 +557,8 @@ static void release_vchan_port(int port, int expected_remote_id)
     }
 }
 
+static bool validate_request_id_buf(const char *ident, size_t len, const char *msg);
+
 static int handle_cmdline_body_from_client(int fd, struct msg_header *hdr)
 {
     struct exec_params *params = NULL;
@@ -597,19 +599,25 @@ static int handle_cmdline_body_from_client(int fd, struct msg_header *hdr)
     }
 
     if (hdr->type == MSG_SERVICE_CONNECT) {
+        if (len > sizeof(struct service_params) ||
+                !validate_request_id_buf(buf, len, "MSG_SERVICE_CONNECT")) {
+            LOG(ERROR, "Invalid MSG_SERVICE_CONNECT ident of length %" PRIu32,
+                    len);
+            goto terminate;
+        }
         /* if the service was accepted, do not send spurious
          * MSG_SERVICE_REFUSED when service process itself exit with non-zero
          * code. Avoid also sending MSG_SERVICE_CONNECT twice. */
         for (i = 0; i <= policy_pending_max; i++) {
             if (policy_pending[i].pid &&
                     policy_pending[i].response_sent == RESPONSE_PENDING &&
-                    strncmp(policy_pending[i].params.ident, buf, len) == 0) {
+                    strcmp(policy_pending[i].params.ident, buf) == 0) {
                 break;
             }
         }
         if (i > policy_pending_max) {
             LOG(ERROR, "Connection with ident %s not requested or already handled",
-                    policy_pending[i].params.ident);
+                    buf);
             goto terminate;
         }
         policy_pending[i].response_sent = RESPONSE_ALLOW;
@@ -819,25 +827,34 @@ static void reap_children(void)
     while ((pid=waitpid(-1, &status, WNOHANG)) > 0) {
         for (i = 0; i <= policy_pending_max; i++) {
             if (policy_pending[i].pid == pid) {
-                if (!WIFEXITED(status))
+                if (!WIFEXITED(status) && !WIFSIGNALED(status))
                     continue;
-                status = WEXITSTATUS(status);
-                if (status != 0) {
-                    if (policy_pending[i].response_sent != RESPONSE_PENDING) {
-                        LOG(ERROR, "qrexec-policy-exec for connection %s exited with code %d, but the response (%s) was already sent",
-                                policy_pending[i].params.ident, status,
+                if (WIFEXITED(status) && WEXITSTATUS(status) == 0) {
+                    policy_pending[i].response_sent = RESPONSE_ALLOW;
+                } else if (policy_pending[i].response_sent != RESPONSE_PENDING) {
+                    if (WIFSIGNALED(status)) {
+                        LOG(ERROR, "Handler for connection %s killed by signal %d, "
+                                   "but the response (%s) was already sent",
+                                policy_pending[i].params.ident, WTERMSIG(status),
                                 policy_pending[i].response_sent == RESPONSE_ALLOW ? "allow" : "deny");
                     } else {
-                        policy_pending[i].response_sent = RESPONSE_DENY;
-                        send_service_refused(vchan, &policy_pending[i].params);
+                        LOG(ERROR, "qrexec-policy-exec for connection %s exited with code %d, "
+                                   "but the response (%s) was already sent",
+                                policy_pending[i].params.ident, WEXITSTATUS(status),
+                                policy_pending[i].response_sent == RESPONSE_ALLOW ? "allow" : "deny");
                     }
                 } else {
-                    policy_pending[i].response_sent = RESPONSE_ALLOW;
+                    if (WIFSIGNALED(status)) {
+                        LOG(ERROR, "Handler for connection %s killed by signal %d",
+                                policy_pending[i].params.ident, WTERMSIG(status));
+                    }
+                    policy_pending[i].response_sent = RESPONSE_DENY;
+                    send_service_refused(vchan, &policy_pending[i].params);
                 }
                 /* in case of allowed calls, we will do the rest in
                  * MSG_SERVICE_CONNECT from client handler */
                 policy_pending[i].pid = 0;
-                while (policy_pending_max > 0 &&
+                while (policy_pending_max >= 0 &&
                         policy_pending[policy_pending_max].pid == 0)
                     policy_pending_max--;
                 break;
@@ -1150,7 +1167,11 @@ static enum policy_response connect_daemon_socket(
                     PERROR("waitpid");
                     daemon__exit(QREXEC_EXIT_PROBLEM);
                 }
-            } while (!WIFEXITED(status));
+            } while (!WIFEXITED(status) && !WIFSIGNALED(status));
+            if (WIFSIGNALED(status)) {
+                LOG(ERROR, "qrexec-policy-exec killed by signal %d", WTERMSIG(status));
+                daemon__exit(QREXEC_EXIT_PROBLEM);
+            }
             if (WEXITSTATUS(status) != 0) {
                 LOG(ERROR, "qrexec-policy-exec failed: %d", WEXITSTATUS(status));
                 daemon__exit(QREXEC_EXIT_PROBLEM);
@@ -1394,10 +1415,10 @@ static void sanitize_message_from_agent(struct msg_header *untrusted_header)
     }
 }
 
-static bool validate_request_id(struct service_params *untrusted_params, const char *msg)
+static bool validate_request_id_buf(const char *ident, size_t len, const char *msg)
 {
-    for (size_t i = 0; i < sizeof(untrusted_params->ident); ++i) {
-        switch (untrusted_params->ident[i]) {
+    for (size_t i = 0; i < len; ++i) {
+        switch (ident[i]) {
         case '0' ... '9':
         case 'A' ... 'Z':
         case 'a' ... 'z':
@@ -1409,22 +1430,28 @@ static bool validate_request_id(struct service_params *untrusted_params, const c
         case '\0': {
             size_t terminator_offset = i;
             /* Ensure that nothing non-NUL follows the terminator */
-            for (i++; i < sizeof(untrusted_params->ident); i++) {
-                if (untrusted_params->ident[i]) {
+            for (i++; i < len; i++) {
+                if (ident[i]) {
                     LOG(ERROR, "Non-NUL byte %u at offset %zu follows NUL terminator at offset %zu in message %s",
-                        untrusted_params->ident[i], i, terminator_offset, msg);
+                        (unsigned char)ident[i], i, terminator_offset, msg);
                     return false;
                 }
             }
             return true;
         }
         default:
-            LOG(ERROR, "Bad byte %u at offset %zu for message %s", untrusted_params->ident[i], i, msg);
+            LOG(ERROR, "Bad byte %u at offset %zu for message %s", (unsigned char)ident[i], i, msg);
             return false;
         }
     }
     LOG(ERROR, "No NUL terminator in message %s", msg);
     return false; // no NUL terminator
+}
+
+static bool validate_request_id(struct service_params *untrusted_params, const char *msg)
+{
+    return validate_request_id_buf(untrusted_params->ident,
+            sizeof(untrusted_params->ident), msg);
 }
 
 #define ENSURE_NULL_TERMINATED(x) x[sizeof(x)-1] = 0
