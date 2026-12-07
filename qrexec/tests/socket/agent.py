@@ -1921,6 +1921,102 @@ read < "$1"
         )
         self.assertFalse(os.path.exists(flag_file))
 
+    def test_run_client_truncated_message(self):
+        # The service closes the connection in the middle of a message:
+        # that is an error, not a normal end.
+        target_client = self.run_service()
+        target_client.sendall(
+            struct.pack("<LL", qrexec.MSG_DATA_STDOUT, 1000) + b"x" * 10
+        )
+        target_client.close()
+        self.client.wait()
+        self.assertEqual(self.client.returncode, 1)
+
+    def test_run_client_truncated_message_stdout_closed(self):
+        # The same, after the local program stopped reading while data for
+        # it was still buffered.
+        target_client = self.run_service()
+        target_client.conn.settimeout(5)
+        # the first chunk fills the pipe, the second one is buffered
+        for _ in range(2):
+            target_client.send_message(qrexec.MSG_DATA_STDOUT, b"a" * 65536)
+            time.sleep(0.05)
+        time.sleep(0.2)
+        self.client.stdout.close()
+        time.sleep(0.2)
+        target_client.sendall(
+            struct.pack("<LL", qrexec.MSG_DATA_STDOUT, 1000) + b"x" * 10
+        )
+        target_client.close()
+        self.client.wait(timeout=5)
+        self.assertEqual(self.client.returncode, 1)
+
+    def test_run_client_recv_full_chunk(self):
+        # The service sends a message with a full chunk.
+        data = bytes(range(256)) * 256
+        target_client = self.run_service()
+        target_client.send_message(qrexec.MSG_DATA_STDOUT, data)
+        target_client.send_message(qrexec.MSG_DATA_STDOUT, b"")
+        self.assertEqual(self.client.stdout.read(), data)
+        target_client.send_message(
+            qrexec.MSG_DATA_EXIT_CODE, struct.pack("<L", 0)
+        )
+        self.client.wait()
+        self.assertEqual(self.client.returncode, 0)
+
+    def test_run_client_header_then_data(self):
+        # The data of a message arrives some time after its header.
+        target_client = self.run_service()
+        data = b"stdout data\n"
+        target_client.sendall(
+            struct.pack("<LL", qrexec.MSG_DATA_STDOUT, len(data))
+        )
+        time.sleep(0.1)
+        target_client.sendall(data)
+        target_client.send_message(qrexec.MSG_DATA_STDOUT, b"")
+        self.assertEqual(self.client.stdout.read(), data)
+        target_client.send_message(
+            qrexec.MSG_DATA_EXIT_CODE, struct.pack("<L", 42)
+        )
+        self.client.wait()
+        self.assertEqual(self.client.returncode, 42)
+
+    def test_run_client_too_big_message(self):
+        # A message longer than a chunk is an error.
+        target_client = self.run_service()
+        target_client.sendall(
+            struct.pack("<LL", qrexec.MSG_DATA_STDOUT, 65537) + b"x" * 100
+        )
+        self.client.wait()
+        self.assertEqual(self.client.returncode, 1)
+
+    def test_run_client_eof_and_exit_code_together(self):
+        # Messages that arrive together are all handled at once, not after
+        # the poll timeout (10 seconds).
+        target_client = self.run_service()
+        target_client.sendall(
+            struct.pack("<LL", qrexec.MSG_DATA_STDOUT, 0)
+            + struct.pack("<LLL", qrexec.MSG_DATA_EXIT_CODE, 4, 42)
+        )
+        self.client.wait(timeout=5)
+        self.assertEqual(self.client.returncode, 42)
+
+    def test_run_client_split_header(self):
+        # A message whose header arrives in pieces is delivered whole.
+        target_client = self.run_service()
+        data = b"stdout data\n"
+        message = struct.pack("<LL", qrexec.MSG_DATA_STDOUT, len(data)) + data
+        target_client.sendall(message[:3])
+        time.sleep(0.1)
+        target_client.sendall(message[3:])
+        target_client.send_message(qrexec.MSG_DATA_STDOUT, b"")
+        self.assertEqual(self.client.stdout.read(), data)
+        target_client.send_message(
+            qrexec.MSG_DATA_EXIT_CODE, struct.pack("<L", 42)
+        )
+        self.client.wait()
+        self.assertEqual(self.client.returncode, 42)
+
     def test_run_client_vchan_disconnect(self):
         target_client = self.run_service()
         self.client.stdin.write(b"stdin data\n")

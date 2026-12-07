@@ -32,22 +32,89 @@
 #include "libqrexec-utils.h"
 #include "remote.h"
 
+bool remote_rx_init(struct remote_rx *rx, size_t max_len)
+{
+    rx->data = malloc(sizeof(struct msg_header) + max_len);
+    rx->max_len = max_len;
+    rx->start = rx->end = 0;
+    return rx->data != NULL;
+}
+
+void remote_rx_free(struct remote_rx *rx)
+{
+    free(rx->data);
+    rx->data = NULL;
+}
+
+bool remote_rx_has_message(const struct remote_rx *rx)
+{
+    struct msg_header hdr;
+    size_t held = rx->end - rx->start;
+
+    if (held < sizeof(hdr))
+        return false;
+    memcpy(&hdr, rx->data + rx->start, sizeof(hdr));
+    /* a header that is too big is reported by handle_remote_data_v2() */
+    return hdr.len > rx->max_len || held >= sizeof(hdr) + hdr.len;
+}
+
+/*
+ * Get the next message held in rx, reading from the vchan what it holds, up
+ * to the size of the largest message (header and one chunk), so that a whole
+ * message can be read with one vchan read.  Returns 1 and sets *hdr and
+ * *data (a pointer into rx, valid until the next call) if there is one, 0 if
+ * a whole message is not there yet, and -1 on error.
+ */
+static int next_message(libvchan_t *vchan, struct remote_rx *rx,
+                        struct msg_header *hdr, char **data)
+{
+    const size_t size = sizeof(*hdr) + rx->max_len;
+
+    for (;;) {
+        size_t held = rx->end - rx->start;
+        int ready;
+
+        if (held >= sizeof(*hdr)) {
+            memcpy(hdr, rx->data + rx->start, sizeof(*hdr));
+            if (hdr->len > rx->max_len) {
+                LOG(ERROR, "Too big data chunk received: %" PRIu32 " > %zu",
+                    hdr->len, rx->max_len);
+                return -1;
+            }
+            if (held >= sizeof(*hdr) + hdr->len) {
+                *data = rx->data + rx->start + sizeof(*hdr);
+                rx->start += sizeof(*hdr) + hdr->len;
+                return 1;
+            }
+        }
+        ready = libvchan_data_ready(vchan);
+        if (ready <= 0)
+            return 0;
+        if (rx->start > 0) {
+            memmove(rx->data, rx->data + rx->start, held);
+            rx->start = 0;
+            rx->end = held;
+        }
+        if ((size_t)ready > size - held)
+            ready = (int)(size - held);
+        if (libvchan_recv(vchan, rx->data + held, (size_t)ready) != ready)
+            return -1;
+        rx->end += (size_t)ready;
+    }
+}
+
 int handle_remote_data_v2(
     libvchan_t *data_vchan, int stdin_fd, int *status,
     struct buffer *stdin_buf,
     bool replace_chars_stdout,
     bool replace_chars_stderr,
     bool is_service,
-    const struct buffer *buffer)
+    struct remote_rx *rx)
 {
     struct msg_header hdr;
-    const size_t max_len = (size_t)buffer->buflen;
-    char *buf = buffer->data;
-    int rc = REMOTE_ERROR;
+    char *buf;
+    int rc = REMOTE_ERROR, ret;
     bool msg_data_warned = false;
-
-    if (buffer->buflen < 0)
-        abort();
 
     /* do not receive any data if we have something already buffered */
     switch (flush_client_data(stdin_fd, stdin_buf)) {
@@ -60,17 +127,7 @@ int handle_remote_data_v2(
             return REMOTE_EOF;
     }
 
-    while (libvchan_data_ready(data_vchan) > 0) {
-        if (libvchan_recv(data_vchan, &hdr, sizeof(hdr)) != sizeof(hdr))
-            goto out;
-        if (hdr.len > max_len) {
-            LOG(ERROR, "Too big data chunk received: %" PRIu32 " > %zu",
-                hdr.len, max_len);
-            goto out;
-        }
-        if (!read_vchan_all(data_vchan, buf, hdr.len))
-            goto out;
-
+    while ((ret = next_message(data_vchan, rx, &hdr, &buf)) > 0) {
         switch (hdr.type) {
             /* handle both directions because this can be either server or client
              * of VM-VM connection */
@@ -142,7 +199,8 @@ int handle_remote_data_v2(
                 goto out;
         }
     }
-    rc = REMOTE_OK;
+    if (ret == 0)
+        rc = REMOTE_OK;
 out:
     return rc;
 }

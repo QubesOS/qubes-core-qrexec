@@ -20,6 +20,9 @@ struct fuzz_file {
     int (*send_hook)(struct fuzz_file *file, const void *data, size_t size);
     /* if set, called by write() */
     ssize_t (*write_hook)(struct fuzz_file *file, const void *buf, size_t count);
+    /* if set, called by libvchan_read() and libvchan_recv() with the size
+     * asked for; the read fails if it returns -1 */
+    int (*recv_check)(struct fuzz_file *file, size_t size);
 };
 
 typedef struct fuzz_file fuzz_file_t;

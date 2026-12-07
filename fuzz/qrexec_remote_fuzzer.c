@@ -19,11 +19,8 @@ void LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
         .data = NULL,
         .buflen = 0,
     };
-    struct buffer remote_buf = {
-        .data = malloc(max_chunk_size),
-        .buflen = max_chunk_size,
-    };
-    if (remote_buf.data == NULL)
+    struct remote_rx rx;
+    if (!remote_rx_init(&rx, max_chunk_size))
         abort();
     int status;
 
@@ -37,10 +34,10 @@ void LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
     handle_remote_data_v2(
         vchan_file, stdin_file->fd, &status,
         &stdin_buf, false, true, (bool)false,
-        &remote_buf);
+        &rx);
 
     fuzz_file_destroy(stdin_file);
     fuzz_file_destroy(vchan_file);
     fuzz_file_destroy(local_stderr_file);
-    free(remote_buf.data);
+    remote_rx_free(&rx);
 }

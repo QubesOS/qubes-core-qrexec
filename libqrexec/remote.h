@@ -26,6 +26,28 @@
 #pragma GCC visibility push(hidden)
 
 /*
+ * Data read from the vchan and not handled yet.  data holds
+ * sizeof(struct msg_header) + max_len bytes, the largest message, so that a
+ * whole message can be read at once; the bytes held are data[start] to
+ * data[end - 1].
+ */
+struct remote_rx {
+    char *data;
+    size_t max_len;
+    size_t start, end;
+};
+
+/*
+ * Allocate rx for messages of up to max_len bytes of data.  Returns false if
+ * there is not enough memory.
+ */
+bool remote_rx_init(struct remote_rx *rx, size_t max_len);
+void remote_rx_free(struct remote_rx *rx);
+
+/* Whether rx holds a whole message (or a header that is too big). */
+bool remote_rx_has_message(const struct remote_rx *rx);
+
+/*
  * Handle data from vchan. Sends MSG_DATA_STDIN and MSG_DATA_STDOUT to
  * specified FD (unless it's -1), and MSG_DATA_STDERR to our stderr.
  *
@@ -46,17 +68,15 @@
  * return it will be a valid buffer pointing to valid (generally different)
  * data.
  *
- * buffer is scratch space _only_.  Its size must be the maximum data
- * chunk size.  Its contents (the data pointed to) does _not_ need to be
- * initialized, and will _not_ be anything meaningful on return.  The
- * buffer pointer and length will not be changed and will remain valid,
- * though.  In Rust terms: this is an &mut [MaybeUninit<u8>].
+ * rx keeps data read from the vchan between calls: at most the size of the
+ * largest message.  Messages are parsed from this private copy, and a whole
+ * message can be read from the vchan with one read.
  */
 int handle_remote_data_v2(
     libvchan_t *data_vchan, int stdin_fd, int *status,
     struct buffer *stdin_buf,
     bool replace_chars_stdout, bool replace_chars_stderr, bool is_service,
-    const struct buffer *buffer);
+    struct remote_rx *rx);
 
 /*
  * Handle data from the specified FD (cannot be -1) and send it over vchan

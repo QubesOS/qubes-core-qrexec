@@ -20,6 +20,23 @@ echo -ne '\x91\x01\0\0\x0B\0\0\0stdout data' >$DIR/stdout_data
 echo -ne '\x92\x01\0\0\x0B\0\0\0stderr data' >$DIR/stderr_data
 echo -ne '\x93\x01\0\0\x04\0\0\0\xAA\0\0\0' >$DIR/exit_code
 
+DIR=qrexec_remote_stream_fuzzer_seed_corpus
+
+rm -rf $DIR
+mkdir -p $DIR
+
+# 1 byte: flags, 1 byte: small chunk limit, 1 byte: schedule length, the
+# schedule (see qrexec_remote_stream_fuzzer.c), then the messages
+echo -ne '\x01\x00\x02\x03\x05\x91\x01\0\0\x0B\0\0\0stdout data\x92\x01\0\0\x0B\0\0\0stderr data\x93\x01\0\0\x04\0\0\0\x2A\0\0\0' >$DIR/client_v3
+echo -ne '\x02\x00\x01\x00\x90\x01\0\0\x0A\0\0\0stdin data\x90\x01\0\0\0\0\0\0' >$DIR/service_v2_eof
+echo -ne '\x00\x00\x00\x91\x01\0\0\x01\x10\0\0' >$DIR/too_big
+echo -ne '\x10\x0f\x01\x02\x91\x01\0\0\x10\0\0\0sixteen bytes!!!\x91\x01\0\0\x05\0\0\0small\x91\x01\0\0\x11\0\0\0' >$DIR/small_limit
+echo -ne '\x20\x00\x01\x00\x91\x01\0\0\x0B\0\0\0stdout data\x92\x01\0\0\x0B\0\0\0stderr data\x93\x01\0\0\x04\0\0\0\x2A\0\0\0' >$DIR/client_v2_stdin_closed
+echo -ne '\x40\x00\x01\x05\x91\x01\0\0\x0B\0\0\0stdout data\x92\x01\0\0\x0B\0\0\0stderr data' >$DIR/client_v2_read_fails
+# more than the largest message (header and chunk), for both chunk sizes
+{ echo -ne '\x00\x00\x01\x07\x91\x01\0\0\x00\x10\0\0'; head -c 4096 /dev/zero; echo -ne '\x92\x01\0\0\x03\0\0\0err'; } >$DIR/client_v2_full_chunk
+{ echo -ne '\x01\x00\x00\x91\x01\0\0\x00\x00\x01\0'; head -c 65536 /dev/zero; echo -ne '\x91\x01\0\0\x05\0\0\0hello'; } >$DIR/client_v3_full_chunk
+
 DIR=qrexec_input_fuzzer_seed_corpus
 
 rm -rf $DIR

@@ -47,6 +47,7 @@ fuzz_file_t *fuzz_file_create(int fd, const void *input_data, size_t input_size)
     file->buffer_space = 1024;
     file->send_hook = NULL;
     file->write_hook = NULL;
+    file->recv_check = NULL;
     return file;
 }
 
@@ -67,6 +68,8 @@ int fuzz_libvchan_send(fuzz_file_t *file, const void *data, size_t size) {
 }
 
 int fuzz_libvchan_read(fuzz_file_t *file, void *data, size_t size) {
+    if (file->recv_check && file->recv_check(file, size) < 0)
+        return -1;
     if (!file->allocated || !file->open_read)
         panic("libvchan_read() from a closed file");
 

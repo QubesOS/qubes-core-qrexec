@@ -131,16 +131,14 @@ int qrexec_process_io(const struct process_io_request *req,
         libvchan_send(vchan, &hdr, (int)sizeof(hdr));
     }
 
-    /* Scratch space for one message, used by each direction in turn.  Data
-     * received must fit in one chunk; data sent gets room for the header in
-     * front, so that a message is a single vchan write. */
+    /* Scratch space for one message to send, with room for the header in
+     * front of the data, so that a message is a single vchan write. */
     char *const scratch = malloc(sizeof(struct msg_header) + max_chunk_size);
     if (scratch == NULL)
         handle_vchan_error("remote buffer alloc");
-    const struct buffer remote_buffer = {
-        .data = scratch,
-        .buflen = max_chunk_size,
-    };
+    struct remote_rx rx;
+    if (!remote_rx_init(&rx, max_chunk_size))
+        handle_vchan_error("remote buffer alloc");
     const struct buffer input_buffer = {
         .data = scratch,
         .buflen = sizeof(struct msg_header) + max_chunk_size,
@@ -253,8 +251,14 @@ int qrexec_process_io(const struct process_io_request *req,
          */
         if (!libvchan_is_open(vchan) &&
                 !libvchan_data_ready(vchan) &&
-                !buffer_len(stdin_buf)) {
+                !remote_rx_has_message(&rx) &&
+                (!buffer_len(stdin_buf) ||
+                 (stdin_fd == -1 && rx.end != rx.start))) {
             bool all_closed = stdin_fd == -1 && stdout_fd == -1 && stderr_fd == -1;
+            if (rx.end != rx.start)
+                /* closed in the middle of a message (checked even if data is
+                 * still buffered for a closed stdin: it is never written) */
+                handle_vchan_error("read");
             if (is_service || !(all_closed && remote_status >= 0)) {
                 LOG(ERROR,
                     "vchan connection closed early (fds: %d %d %d, status: %d %d)",
@@ -302,7 +306,8 @@ int qrexec_process_io(const struct process_io_request *req,
         fds[FD_VCHAN].events = POLLIN;
 
         if ((prefix.len && have_vchan_buffer_space) ||
-                (!buffer_len(stdin_buf) && libvchan_data_ready(vchan) > 0))
+                (!buffer_len(stdin_buf) &&
+                 (remote_rx_has_message(&rx) || libvchan_data_ready(vchan) > 0)))
             /* check for other FDs, but exit immediately */
             ret = ppoll(fds, FD_NUM, &zero_timeout, &pollmask);
         else
@@ -334,7 +339,7 @@ int qrexec_process_io(const struct process_io_request *req,
                     replace_chars_stdout > 0,
                     replace_chars_stderr > 0,
                     is_service,
-                    &remote_buffer)) {
+                    &rx)) {
             case REMOTE_ERROR:
                 handle_vchan_error("read");
                 break;
@@ -408,6 +413,7 @@ int qrexec_process_io(const struct process_io_request *req,
     }
 
     free(scratch);
+    remote_rx_free(&rx);
 
     if (!is_service && remote_status)
         return remote_status;
