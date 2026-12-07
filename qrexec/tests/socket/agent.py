@@ -20,8 +20,10 @@ import getpass
 import itertools
 import os
 import os.path
+import resource
 import shlex
 import shutil
+import signal
 import socket
 import struct
 import subprocess
@@ -1496,7 +1498,7 @@ class TestClientVm(unittest.TestCase):
         self.tempdir = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, self.tempdir)
 
-    def start_client(self, args, stdio=subprocess.PIPE):
+    def start_client(self, args, stdio=subprocess.PIPE, preexec_fn=None):
         if stdio is not subprocess.PIPE:
             self.assertIsInstance(stdio, socket.socket)
             args.insert(0, "--use-stdin-socket")
@@ -1519,6 +1521,7 @@ class TestClientVm(unittest.TestCase):
             stdout=stdio,
             stderr=subprocess.PIPE,
             pass_fds=(stderr_dup,),
+            preexec_fn=preexec_fn,
         )
         os.close(stderr_dup)
         self.addCleanup(self.stop_client)
@@ -1549,6 +1552,7 @@ class TestClientVm(unittest.TestCase):
         source_qube_name=None,
         options=None,
         stdio=subprocess.PIPE,
+        preexec_fn=None,
     ):
         server = self.connect_server()
 
@@ -1560,7 +1564,7 @@ class TestClientVm(unittest.TestCase):
         if local_program:
             args += local_program
 
-        self.start_client(args, stdio=stdio)
+        self.start_client(args, stdio=stdio, preexec_fn=preexec_fn)
         server.accept()
 
         message_type, data = server.recv_message()
@@ -1598,6 +1602,53 @@ class TestClientVm(unittest.TestCase):
 
     def test_run_client_with_source_qube(self):
         self._test_run_client_skeleton(source_qube_name="toto")
+
+    def test_run_client_buffer_size_fallback(self):
+        # The socket vchan sizes its rings with ftruncate(), so a file size
+        # limit makes large rings fail to allocate, as the grant page limit
+        # of a qube does with Xen. qrexec-client-vm should then use the
+        # default size instead of failing the call.
+        def limit_file_size():
+            signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+            resource.setrlimit(resource.RLIMIT_FSIZE, (256 << 10, 256 << 10))
+
+        self._test_run_client_skeleton(
+            options=["--buffer-size=1048576"], preexec_fn=limit_file_size
+        )
+        self.assertIn(
+            b"Cannot create a data vchan with 1048576-byte buffers, "
+            b"retrying with 65536 bytes",
+            self.client.stderr.read(),
+        )
+
+    def _test_run_client_no_buffers(self, options):
+        # Even the default size cannot be allocated: the call fails.
+        def limit_file_size():
+            signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+            resource.setrlimit(resource.RLIMIT_FSIZE, (32 << 10, 32 << 10))
+
+        server = self.connect_server()
+        self.start_client(
+            options + [self.target_domain_name, "qubes.ServiceName"],
+            preexec_fn=limit_file_size,
+        )
+        server.accept()
+        message_type, _ = server.recv_message()
+        self.assertEqual(message_type, qrexec.MSG_TRIGGER_SERVICE4)
+        server.sendall(struct.pack("<LL", self.target_domain, self.target_port))
+        self.client.wait()
+        self.assertEqual(self.client.returncode, 1)
+        stderr = self.client.stderr.read()
+        self.assertIn(b"Data vchan connection failed", stderr)
+        return stderr
+
+    def test_run_client_buffer_size_fallback_fails(self):
+        stderr = self._test_run_client_no_buffers(["--buffer-size=1048576"])
+        self.assertIn(b"retrying with 65536 bytes", stderr)
+
+    def test_run_client_default_buffer_size_no_retry(self):
+        stderr = self._test_run_client_no_buffers([])
+        self.assertNotIn(b"retrying", stderr)
 
     def test_run_client_eof(self):
         remote, local = socket.socketpair()

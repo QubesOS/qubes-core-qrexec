@@ -366,6 +366,16 @@ int handle_data_client(
 
     data_vchan = libvchan_server_init(connect_domain, connect_port,
                                       buffer_size, buffer_size);
+    /* Larger buffers may not fit (with Xen, they take more grant pages than
+     * a qube may share at once), so retry with the default size rather than
+     * fail a call that the policy has already allowed. */
+    if (!data_vchan && buffer_size > VCHAN_BUFFER_SIZE) {
+        LOG(WARNING, "Cannot create a data vchan with %d-byte buffers, "
+            "retrying with %d bytes", buffer_size, VCHAN_BUFFER_SIZE);
+        buffer_size = VCHAN_BUFFER_SIZE;
+        data_vchan = libvchan_server_init(connect_domain, connect_port,
+                                          buffer_size, buffer_size);
+    }
     if (!data_vchan) {
         LOG(ERROR, "Data vchan connection failed");
         exit(1);

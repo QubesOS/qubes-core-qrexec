@@ -119,7 +119,7 @@ _Noreturn static void usage(const char *argv0, int status) {
             argv0);
     fprintf(stream, "Options:\n");
     fprintf(stream, "  -h, --help - print this message\n");
-    fprintf(stream, "  --buffer-size=BUFFER_SIZE - minimum vchan buffer size (default: 64k)\n");
+    fprintf(stream, "  --buffer-size=BUFFER_SIZE - minimum vchan buffer size (default: 64k, also used if BUFFER_SIZE cannot be allocated)\n");
     fprintf(stream, "  -t, --filter-escape-chars-stdout - filter non-ASCII and control characters on stdout (default if stdout is a terminal)\n");
     fprintf(stream, "  -T, --filter-escape-chars-stderr - filter non-ASCII and control characters on stderr (default if stderr is a terminal)\n");
     fprintf(stream, "  --no-filter-escape-chars-stdout - opposite to --filter-escape-chars-stdout\n");

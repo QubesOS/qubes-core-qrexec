@@ -31,6 +31,9 @@ OPTIONS
 
     Optional buffer size for vchan connection. This size is used as minimum
     size for a buffer in each connection direction (read and write).
+    If buffers of this size cannot be allocated (with Xen, they can be at
+    most 1 MiB, and a qube can share only a limited number of pages), the
+    default size is used instead, with a warning.
     Default: 64KiB.
 
 *target_vmname*
