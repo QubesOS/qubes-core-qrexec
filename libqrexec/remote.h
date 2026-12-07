@@ -69,10 +69,11 @@ int handle_remote_data_v2(
  *     more data availabla
  *
  * buffer is scratch space _only_.  Its size must be the maximum data
- * chunk size.  Its contents (the data pointed to) does _not_ need to be
- * initialized, and will _not_ be anything meaningful on return.  The
- * buffer pointer and length will not be freed or reallocated, though.
- * In Rust terms: this is an &mut [MaybeUninit<u8>].
+ * chunk size plus sizeof(struct msg_header): each message is built in it,
+ * header first, and sent with one vchan write.  Its contents (the data
+ * pointed to) does _not_ need to be initialized, and will _not_ be anything
+ * meaningful on return.  The buffer pointer and length will not be freed or
+ * reallocated, though.  In Rust terms: this is an &mut [MaybeUninit<u8>].
  *
  * If out_fd is not -1, all data written is duplicated to it.
  */

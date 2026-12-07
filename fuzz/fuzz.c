@@ -43,6 +43,10 @@ fuzz_file_t *fuzz_file_create(int fd, const void *input_data, size_t input_size)
 
     file->input_data = input_data;
     file->input_size = input_size;
+
+    file->buffer_space = 1024;
+    file->send_hook = NULL;
+    file->write_hook = NULL;
     return file;
 }
 
@@ -51,10 +55,14 @@ void fuzz_file_destroy(fuzz_file_t *file) {
 }
 
 int fuzz_libvchan_write(fuzz_file_t *file, const void *data, size_t size) {
+    if (file->send_hook)
+        return file->send_hook(file, data, size);
     return fuzz_write(file->fd, data, size);
 }
 
 int fuzz_libvchan_send(fuzz_file_t *file, const void *data, size_t size) {
+    if (file->send_hook)
+        return file->send_hook(file, data, size);
     return fuzz_write(file->fd, data, size);
 }
 
@@ -100,7 +108,7 @@ int fuzz_libvchan_data_ready(fuzz_file_t *file) {
 }
 
 int fuzz_libvchan_buffer_space(fuzz_file_t *file) {
-    return 1024;
+    return file->buffer_space;
 }
 
 ssize_t fuzz_read(int fd, void *buf, size_t count) {
@@ -130,6 +138,9 @@ ssize_t fuzz_write(int fd, const void *buf, size_t count) {
 
     if (count == 0)
         return 0;
+
+    if (files[fd].write_hook)
+        return files[fd].write_hook(&files[fd], buf, count);
 
     // Ensure all bytes of buf are accessed
     for (int i = 0; i < count; i += sizeof(output)) {

@@ -131,12 +131,20 @@ int qrexec_process_io(const struct process_io_request *req,
         libvchan_send(vchan, &hdr, (int)sizeof(hdr));
     }
 
-    struct buffer remote_buffer = {
-        .data = malloc(max_chunk_size),
+    /* Scratch space for one message, used by each direction in turn.  Data
+     * received must fit in one chunk; data sent gets room for the header in
+     * front, so that a message is a single vchan write. */
+    char *const scratch = malloc(sizeof(struct msg_header) + max_chunk_size);
+    if (scratch == NULL)
+        handle_vchan_error("remote buffer alloc");
+    const struct buffer remote_buffer = {
+        .data = scratch,
         .buflen = max_chunk_size,
     };
-    if (remote_buffer.data == NULL)
-        handle_vchan_error("remote buffer alloc");
+    const struct buffer input_buffer = {
+        .data = scratch,
+        .buflen = sizeof(struct msg_header) + max_chunk_size,
+    };
 
     sigemptyset(&pollmask);
     sigaddset(&pollmask, SIGCHLD);
@@ -349,7 +357,7 @@ int qrexec_process_io(const struct process_io_request *req,
         if (prefix.len > 0 || (stdout_fd >= 0 && fds[FD_STDOUT].revents)) {
             switch (handle_input_v2(
                         vchan, stdout_fd, stdout_msg_type,
-                        &prefix, &remote_buffer, -1)) {
+                        &prefix, &input_buffer, -1)) {
                 case REMOTE_ERROR:
                     if (!is_service && remote_status == -1) {
                         /* Even if sending fails, still try to read remaining
@@ -370,7 +378,7 @@ int qrexec_process_io(const struct process_io_request *req,
         if (stderr_fd >= 0 && fds[FD_STDERR].revents) {
             switch (handle_input_v2(
                         vchan, stderr_fd, MSG_DATA_STDERR,
-                        &empty, &remote_buffer, dup_fd)) {
+                        &empty, &input_buffer, dup_fd)) {
                 case REMOTE_ERROR:
                     handle_vchan_error("send(handle_input stderr)");
                     break;
@@ -399,7 +407,7 @@ int qrexec_process_io(const struct process_io_request *req,
             PERROR("waitpid");
     }
 
-    free(remote_buffer.data);
+    free(scratch);
 
     if (!is_service && remote_status)
         return remote_status;

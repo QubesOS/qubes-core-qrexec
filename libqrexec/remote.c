@@ -153,14 +153,19 @@ int handle_input_v2(
     const struct buffer *buffer,
     int dup_fd)
 {
-    const size_t max_len = (size_t)buffer->buflen;
-    char *buf = buffer->data;
+    /* The header is built in front of the data, so that each message goes
+     * into the ring in one write: the peer is woken at most once for it, and
+     * never finds a header without its data. */
+    char *const msg = buffer->data;
+    char *const buf = msg + sizeof(struct msg_header);
+    size_t max_len;
     ssize_t len;
     struct msg_header hdr;
     int rc = REMOTE_ERROR, buf_space;
 
-    if (buffer->buflen < 0)
+    if (buffer->buflen <= (int)sizeof(struct msg_header))
         abort();
+    max_len = (size_t)buffer->buflen - sizeof(struct msg_header);
 
     static_assert(SSIZE_MAX >= INT_MAX, "can't happen on Linux");
     hdr.type = msg_type;
@@ -191,11 +196,10 @@ int handle_input_v2(
             }
         }
         hdr.len = (uint32_t)len;
+        memcpy(msg, &hdr, sizeof(hdr));
         /* do not fail on sending EOF (think: close()), it will be handled just below */
-        if (libvchan_send(vchan, &hdr, sizeof(hdr)) != sizeof(hdr) && hdr.len != 0)
-            goto out;
-
-        if (len && !write_vchan_all(vchan, buf, len))
+        if (libvchan_send(vchan, msg, sizeof(hdr) + len) != (int)(sizeof(hdr) + len) &&
+                hdr.len != 0)
             goto out;
 
         if (len == 0) {
@@ -210,16 +214,17 @@ out:
 
 int send_exit_code(libvchan_t *vchan, int status)
 {
-    struct msg_header hdr;
+    const struct msg_header hdr = {
+        .type = MSG_DATA_EXIT_CODE,
+        .len = sizeof(status),
+    };
+    char msg[sizeof(hdr) + sizeof(status)];
 
-    hdr.type = MSG_DATA_EXIT_CODE;
-    hdr.len = sizeof(int);
-    if (libvchan_send(vchan, &hdr, sizeof(hdr)) != sizeof(hdr)) {
-        PERROR("send_exit_code hdr");
-        return -1;
-    }
-    if (libvchan_send(vchan, &status, sizeof(status)) != sizeof(status)) {
-        PERROR("send_exit_code status");
+    /* one write, like handle_input_v2() */
+    memcpy(msg, &hdr, sizeof(hdr));
+    memcpy(msg + sizeof(hdr), &status, sizeof(status));
+    if (libvchan_send(vchan, msg, sizeof(msg)) != (int)sizeof(msg)) {
+        PERROR("send_exit_code");
         return -1;
     }
     return 0;

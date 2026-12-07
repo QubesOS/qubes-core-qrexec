@@ -20,6 +20,24 @@ echo -ne '\x91\x01\0\0\x0B\0\0\0stdout data' >$DIR/stdout_data
 echo -ne '\x92\x01\0\0\x0B\0\0\0stderr data' >$DIR/stderr_data
 echo -ne '\x93\x01\0\0\x04\0\0\0\xAA\0\0\0' >$DIR/exit_code
 
+DIR=qrexec_input_fuzzer_seed_corpus
+
+rm -rf $DIR
+mkdir -p $DIR
+
+# 2 bytes: free space in the ring (bit 0 of the flags is its bit 16),
+# 1 byte: flags, 1 byte: length of the prefix data (see
+# qrexec_input_fuzzer.c), then the prefix and the input
+echo -ne '\x00\x04\x00\x00stdin data' >$DIR/v2_stdin
+echo -ne '\x10\x00\x06\x00stdout data' >$DIR/v3_small_space
+echo -ne '\x08\x00\x0a\x00' >$DIR/no_space
+echo -ne '\x00\x01\x26\x05hello, prefix then data' >$DIR/v3_prefix_ring_fills
+echo -ne '\x00\x01\x46\x00data, and the first write fails: 0' >$DIR/v3_data_send_fails
+echo -ne '\x00\x01\x46\x00data, and the first write returns 0: 8' >$DIR/v3_data_send_returns_0
+echo -ne '\x00\x01\x46\x00data, then sending EOF fails: 1' >$DIR/v3_eof_send_fails
+echo -ne '\x00\x01\x82\x00data, then sending the exit code fails' >$DIR/v3_exit_send_fails
+{ echo -ne '\x08\x00\x1b\x00'; head -c 70000 /dev/zero; } >$DIR/v3_max_chunk_stderr_logged
+
 DIR=qrexec_daemon_fuzzer_seed_corpus
 
 rm -rf $DIR

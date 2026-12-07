@@ -13,6 +13,13 @@ struct fuzz_file {
 
     int fd;
     bool open_read, open_write;
+
+    /* returned by libvchan_buffer_space() */
+    int buffer_space;
+    /* if set, called by libvchan_send() and libvchan_write() */
+    int (*send_hook)(struct fuzz_file *file, const void *data, size_t size);
+    /* if set, called by write() */
+    ssize_t (*write_hook)(struct fuzz_file *file, const void *buf, size_t count);
 };
 
 typedef struct fuzz_file fuzz_file_t;

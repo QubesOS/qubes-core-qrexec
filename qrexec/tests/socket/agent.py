@@ -1708,6 +1708,28 @@ class TestClientVm(unittest.TestCase):
         self.client.wait()
         self.assertEqual(self.client.returncode, 42)
 
+    def test_run_client_send_full_chunk(self):
+        # The local program writes a full chunk at once, and the ring has
+        # room for a message with all of it.
+        data = bytes(range(256)) * 256
+        target_client = self.run_service(options=["--buffer-size=262144"])
+        self.client.stdin.write(data)
+        self.client.stdin.close()
+        received = b""
+        while True:
+            msg_type, msg_data = target_client.recv_message()
+            self.assertEqual(msg_type, qrexec.MSG_DATA_STDIN)
+            if not msg_data:
+                break
+            received += msg_data
+        self.assertEqual(received, data)
+        target_client.send_message(qrexec.MSG_DATA_STDOUT, b"")
+        target_client.send_message(
+            qrexec.MSG_DATA_EXIT_CODE, struct.pack("<L", 0)
+        )
+        self.client.wait()
+        self.assertEqual(self.client.returncode, 0)
+
     def test_run_client_refused(self):
         server = self.connect_server()
         self.start_client([self.target_domain_name, "qubes.ServiceName"])
