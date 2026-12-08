@@ -22,6 +22,7 @@ import os
 import os.path
 import shlex
 import shutil
+import signal
 import socket
 import struct
 import subprocess
@@ -38,6 +39,15 @@ from qrexec.tests.socket import util
 ROOT_PATH = os.path.abspath(
     os.path.join(os.path.dirname(__file__), "..", "..", "..")
 )
+
+
+def proc_status(pid):
+    # for a multithreaded process, these are the main thread's fields
+    with open(f"/proc/{pid}/status", encoding="utf-8") as status:
+        return {
+            key: value.strip()
+            for key, value in (line.split(":", 1) for line in status)
+        }
 
 
 @unittest.skipIf(os.environ.get("SKIP_SOCKET_TESTS"), "socket tests not set up")
@@ -185,6 +195,74 @@ class TestAgent(TestAgentBase):
     def test_handshake(self):
         self.start_agent()
         self.connect_dom0()
+
+    def test_no_wakeups_when_idle(self):
+        self.start_agent()
+        dom0 = self.connect_dom0()
+        # Once the main loop handled a request, start-up is over.
+        client = self.connect_client()
+        ident = self.trigger_service(
+            dom0, client, b"target_domain", b"qubes.ServiceName"
+        )
+        dom0.send_message(
+            qrexec.MSG_SERVICE_REFUSED, struct.pack("<32s", ident)
+        )
+        self.assertEqual(client.recvall(8), b"")
+
+        def main_thread():
+            status = proc_status(self.agent.pid)
+            switches = int(status["voluntary_ctxt_switches"]) + int(
+                status["nonvoluntary_ctxt_switches"]
+            )
+            return status["State"][0], int(status["SigBlk"], 16), switches
+
+        # While the main loop sleeps in ppoll(), /proc shows the empty signal
+        # mask that ppoll() installs. Two equal readings in a row rule out a
+        # thread that was just entering or leaving ppoll().
+        readings = [main_thread()]
+
+        def sleeps_in_ppoll():
+            readings.append(main_thread())
+            return readings[-2] == readings[-1] and readings[-1][:2] == ("S", 0)
+
+        util.wait_until(
+            sleeps_in_ppoll, "agent to sleep in ppoll()", n_tries=50
+        )
+        time.sleep(3)
+        self.assertEqual(
+            main_thread()[2] - readings[-1][2],
+            0,
+            "qrexec-agent woke up while idle",
+        )
+
+    def test_sigterm_while_busy(self):
+        # ppoll() delivers a pending SIGTERM only when no file descriptor is
+        # ready. Send SIGTERM while the main loop is busy: the agent has closed
+        # the first client and waits for the rest of the second message from
+        # dom0. A connection to the trigger socket made after that must not be
+        # accepted.
+        self.start_agent()
+        dom0 = self.connect_dom0()
+        clients = [self.connect_client(), self.connect_client()]
+        refusals = []
+        for client in clients:
+            ident = self.trigger_service(
+                dom0, client, b"target_domain", b"qubes.ServiceName"
+            )
+            refusals.append(
+                struct.pack("<LL32s", qrexec.MSG_SERVICE_REFUSED, 32, ident)
+            )
+        dom0.sendall(refusals[0] + refusals[1][:1])
+        self.assertEqual(clients[0].recvall(8), b"")
+        self.agent.terminate()
+        queued = self.connect_client()
+        dom0.sendall(refusals[1][1:])
+        self.assertEqual(self.agent.wait(timeout=10), 0)
+        self.agent = None
+        with self.assertRaises(
+            ConnectionResetError, msg="connection accepted after SIGTERM"
+        ):
+            queued.conn.recv(1)
 
     def _test_just_exec(self, cmd):
         self.start_agent()
@@ -560,6 +638,48 @@ printf 'something on stderr' >&2
             target, b"arg: arg, remote domain: domX\n", b"something on stderr"
         )
         self.check_dom0(dom0)
+
+    def test_data_process_sigterm_not_blocked(self):
+        # The main loop of qrexec-agent blocks SIGTERM outside of ppoll(); the
+        # process it forks to handle a service must not inherit that. Until the
+        # data vchan is connected, that process waits for it with its own
+        # signal mask, which /proc shows.
+        self.make_executable_service(
+            "rpc",
+            "qubes.Service",
+            """\
+#!/bin/sh
+read -r line || :
+""",
+        )
+        self.start_agent()
+        dom0 = self.connect_dom0()
+        user = getpass.getuser()
+        dom0.send_message(
+            qrexec.MSG_EXEC_CMDLINE,
+            struct.pack("<LL", self.target_domain, self.target_port)
+            + f"{user}:QUBESRPC qubes.Service domX\0".encode("ascii"),
+        )
+        agent = psutil.Process(self.agent.pid)
+        util.wait_until(
+            lambda: [
+                proc
+                for proc in agent.children()
+                if proc.status() == psutil.STATUS_SLEEPING
+            ],
+            "data handling process to wait for the data vchan",
+            n_tries=50,
+        )
+        [data_process] = agent.children()
+        blocked = int(proc_status(data_process.pid)["SigBlk"], 16)
+        target = self.connect_target()
+        target.send_message(qrexec.MSG_DATA_STDIN, b"")
+        self.assertExpectedStdout(target, b"")
+        self.check_dom0(dom0)
+        self.assertFalse(
+            blocked & (1 << (signal.SIGTERM - 1)),
+            f"SIGTERM blocked (SigBlk {blocked:#x})",
+        )
 
     def test_exec_service_stderr_redirection(self):
         """

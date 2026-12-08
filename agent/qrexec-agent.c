@@ -85,7 +85,7 @@ static pid_t wait_for_session_pid = -1;
 
 static int trigger_fd;
 
-static int terminate_requested;
+static volatile sig_atomic_t terminate_requested;
 
 static int meminfo_write_started = 0;
 
@@ -772,6 +772,15 @@ static void sigterm_handler(int x __attribute__((__unused__)))
     terminate_requested = 1;
 }
 
+/* SIGTERM is blocked outside of ppoll(), and ppoll() delivers a signal only
+ * when no file descriptor is ready. Check for it explicitly, so that a busy
+ * main loop cannot postpone termination. */
+static bool sigterm_pending(void)
+{
+    sigset_t pending;
+    return sigpending(&pending) == 0 && sigismember(&pending, SIGTERM) == 1;
+}
+
 static int find_connection(int pid)
 {
     int i;
@@ -842,23 +851,45 @@ static void close_trigger_client(struct trigger_client *client)
     *client = (struct trigger_client) { .fd = -1 };
 }
 
-static void expire_trigger_clients(void)
+/* Close trigger clients that did not send a complete request in time. Return
+ * the time until the next one expires, or NULL if none is pending, so that the
+ * main loop does not wake up while idle. */
+static struct timespec *expire_trigger_clients(struct timespec *timeout)
 {
+    const struct trigger_client *oldest = NULL;
     struct timespec now;
     if (clock_gettime(CLOCK_MONOTONIC, &now) < 0) {
         PERROR("clock_gettime");
-        return;
+        *timeout = (struct timespec) { 1, 0 };
+        return timeout;
     }
     for (size_t i = 0; i < MAX_FDS; i++) {
         struct trigger_client *client = &trigger_clients[i];
-        if (client->fd != -1 &&
-            (now.tv_sec - client->accepted_at.tv_sec > TRIGGER_CLIENT_TIMEOUT ||
-             (now.tv_sec - client->accepted_at.tv_sec == TRIGGER_CLIENT_TIMEOUT &&
-              now.tv_nsec >= client->accepted_at.tv_nsec))) {
+        if (client->fd == -1)
+            continue;
+        if (now.tv_sec - client->accepted_at.tv_sec > TRIGGER_CLIENT_TIMEOUT ||
+            (now.tv_sec - client->accepted_at.tv_sec == TRIGGER_CLIENT_TIMEOUT &&
+             now.tv_nsec >= client->accepted_at.tv_nsec)) {
             LOG(WARNING, "Timed out waiting for trigger request");
             close_trigger_client(client);
+        } else if (!oldest ||
+                   client->accepted_at.tv_sec < oldest->accepted_at.tv_sec ||
+                   (client->accepted_at.tv_sec == oldest->accepted_at.tv_sec &&
+                    client->accepted_at.tv_nsec < oldest->accepted_at.tv_nsec)) {
+            oldest = client;
         }
     }
+    if (!oldest)
+        return NULL;
+    /* oldest has not expired, so this is more than 0 */
+    timeout->tv_sec = oldest->accepted_at.tv_sec + TRIGGER_CLIENT_TIMEOUT -
+        now.tv_sec;
+    timeout->tv_nsec = oldest->accepted_at.tv_nsec - now.tv_nsec;
+    if (timeout->tv_nsec < 0) {
+        timeout->tv_nsec += 1000000000L;
+        timeout->tv_sec--;
+    }
+    return timeout;
 }
 
 /* Return 1 when the whole buffer was read, 0 when more data is needed, and
@@ -1051,6 +1082,11 @@ int main(int argc, char **argv)
 
     sigemptyset(&selectmask);
     sigaddset(&selectmask, SIGCHLD);
+    /* Also SIGTERM, so that its handler runs only inside ppoll(), which may
+     * wait without a timeout: a SIGTERM that arrived just before ppoll() would
+     * otherwise not end the loop until the next event.
+     * handle_new_process() unblocks it again in the processes it forks. */
+    sigaddset(&selectmask, SIGTERM);
     sigprocmask(SIG_BLOCK, &selectmask, NULL);
     sigemptyset(&selectmask);
 
@@ -1058,15 +1094,15 @@ int main(int argc, char **argv)
     fds[0] = (struct pollfd) { libvchan_fd_for_select(ctrl_vchan), POLLIN | POLLHUP, 0 };
     fds[1] = (struct pollfd) { trigger_fd, POLLIN | POLLHUP, 0 };
 
-    while (!terminate_requested) {
-        struct timespec timeout = { 1, 0 };
+    while (!terminate_requested && !sigterm_pending()) {
+        struct timespec timeout_buf, *timeout;
         size_t nfds = 1;
         int ret;
 
         if (child_exited)
             reap_children();
 
-        expire_trigger_clients();
+        timeout = expire_trigger_clients(&timeout_buf);
 
         if (libvchan_buffer_space(ctrl_vchan) > (int)sizeof(struct msg_header)) {
             /* vchan has space, so poll for clients */
@@ -1082,7 +1118,7 @@ int main(int argc, char **argv)
             }
         }
 
-        ret = ppoll_vchan(ctrl_vchan, fds, nfds, &timeout, &selectmask);
+        ret = ppoll_vchan(ctrl_vchan, fds, nfds, timeout, &selectmask);
         if (ret < 0) {
             if (errno == EINTR)
                 continue;

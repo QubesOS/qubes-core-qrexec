@@ -326,6 +326,7 @@ pid_t handle_new_process(int type, int connect_domain, int connect_port,
 {
     int exit_code;
     pid_t pid;
+    sigset_t sigmask;
     assert(type != MSG_SERVICE_CONNECT);
 
     switch (pid=fork()){
@@ -339,6 +340,11 @@ pid_t handle_new_process(int type, int connect_domain, int connect_port,
     }
 
     /* child process */
+    /* qrexec-agent blocks SIGTERM outside of ppoll() in its main loop, do not
+     * pass that on to this process and the ones it starts */
+    sigemptyset(&sigmask);
+    sigaddset(&sigmask, SIGTERM);
+    sigprocmask(SIG_UNBLOCK, &sigmask, NULL);
     exit_code = handle_new_process_common(type, connect_domain, connect_port,
                                           cmd, 0, cmdline_for_logging);
     exit(exit_code);
