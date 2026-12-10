@@ -641,6 +641,160 @@ requested_target=anotherdomain
         self.daemon.terminate()
         self.assertEqual(agent.recv_all_messages(), [])
 
+    @staticmethod
+    def _kill_process_tree(procs):
+        # Stop parents first so shell scripts cannot fork new sleep children
+        # between enumerating descendants and sending SIGKILL.
+        to_kill = list(procs)
+        for p in to_kill:
+            try:
+                p.suspend()
+            except psutil.NoSuchProcess:
+                pass
+        extra = []
+        for p in to_kill:
+            try:
+                extra.extend(p.children(recursive=True))
+            except psutil.NoSuchProcess:
+                pass
+        all_procs = to_kill + extra
+        for p in all_procs:
+            try:
+                p.kill()
+            except psutil.NoSuchProcess:
+                pass
+        psutil.wait_procs(all_procs, timeout=5)
+
+    def test_client_service_connect_invalid_ident(self):
+        agent = self.start_daemon_with_agent()
+        agent.handshake()
+
+        target_domain = self.domain + 1
+        target_port = 513
+
+        for bad_ident in (
+            b"A" * 32 + b"\0",
+            b"SOCKET11\0trailing\0",
+            b"bad\nident\0",
+        ):
+            client = self.connect_client()
+            client.handshake(QREXEC_PROTOCOL_V3)
+            data = struct.pack("<LL", target_domain, target_port) + bad_ident
+            client.send_message(qrexec.MSG_SERVICE_CONNECT, data)
+            self.assertEqual(client.recv_all_messages(), [])
+
+        self.daemon.terminate()
+        self.assertEqual(agent.recv_all_messages(), [])
+
+    def test_policy_pending_full_unmatched_connect(self):
+        agent = self.start_daemon_with_agent()
+        agent.handshake()
+
+        self.set_policy_params(60, 0)
+        for i in range(256):
+            self.send_trigger_service(
+                agent, "target_domain", "qubes.Service", f"SOCKET{i}"
+            )
+
+        proc = psutil.Process(self.daemon.pid)
+        util.wait_until(
+            lambda: len(proc.children()) == 256,
+            "256 pending policy children spawned",
+        )
+
+        # 257th pending request must be refused immediately
+        self.send_trigger_service(
+            agent, "target_domain", "qubes.Service", "SOCKET256"
+        )
+        self.assertEqual(
+            agent.recv_message(),
+            (qrexec.MSG_SERVICE_REFUSED, struct.pack("<32s", b"SOCKET256")),
+        )
+
+        # Unmatched MSG_SERVICE_CONNECT with policy_pending_max == 255 must not
+        # read past policy_pending[256]
+        client = self.connect_client()
+        client.handshake(QREXEC_PROTOCOL_V3)
+        client.send_message(
+            qrexec.MSG_SERVICE_CONNECT,
+            struct.pack("<LL", self.domain + 1, 513) + b"UNKNOWN\0",
+        )
+        self.assertEqual(client.recv_all_messages(), [])
+
+        # Snapshot full subtree before killing direct children, otherwise
+        # policy script descendants reparent to PID 1 and leak.
+        direct_children = proc.children()
+        descendants = proc.children(recursive=True)
+        try:
+            # Killing all 256 pending handler children must refuse each call and
+            # release every slot down to policy_pending_max == -1
+            for child in direct_children:
+                child.kill()
+            refused = set()
+            for _ in range(256):
+                msg_type, msg_data = agent.recv_message()
+                self.assertEqual(msg_type, qrexec.MSG_SERVICE_REFUSED)
+                refused.add(msg_data.rstrip(b"\0").decode())
+            self.assertEqual(refused, {f"SOCKET{i}" for i in range(256)})
+        finally:
+            self._kill_process_tree(descendants)
+
+    def test_policy_child_killed_after_allow(self):
+        agent = self.start_daemon_with_agent()
+        agent.handshake()
+
+        self.set_policy_params(60, 0)
+        ident = "SOCKET11"
+        self.send_trigger_service(
+            agent, "target_domain", "qubes.Service", ident
+        )
+        self.wait_for_policy_program_call()
+
+        client = self.connect_client()
+        client.handshake(QREXEC_PROTOCOL_V3)
+        data = struct.pack("<LL", self.domain + 1, 513) + ident.encode() + b"\0"
+        client.send_message(qrexec.MSG_SERVICE_CONNECT, data)
+        self.assertEqual(
+            agent.recv_message(), (qrexec.MSG_SERVICE_CONNECT, data)
+        )
+
+        proc = psutil.Process(self.daemon.pid)
+        direct_children = proc.children()
+        descendants = proc.children(recursive=True)
+        try:
+            for child in direct_children:
+                child.kill()
+            # Wait for qrexec-daemon to reap the killed child before stopping
+            # it, so reap_children() actually runs on the dead child.
+            util.wait_until(
+                lambda: not proc.children(),
+                "qrexec-daemon did not reap killed policy child",
+            )
+        finally:
+            self._kill_process_tree(descendants)
+
+        # Must not send a duplicate MSG_SERVICE_REFUSED after RESPONSE_ALLOW
+        self.daemon.terminate()
+        self.assertEqual(agent.recv_all_messages(), [])
+
+    def test_policy_exec_grandchild_killed_by_signal(self):
+        agent = self.start_daemon_with_agent()
+        agent.handshake()
+
+        policy_program_path = os.path.join(self.tempdir, "qrexec-policy-exec")
+        with open(policy_program_path, "w") as f:
+            f.write("#!/bin/sh\nkill -9 $$\n")
+        os.chmod(policy_program_path, 0o700)
+
+        ident = "SOCKET12"
+        self.send_trigger_service(
+            agent, "target_domain", "qubes.Service", ident
+        )
+        self.assertEqual(
+            agent.recv_message(),
+            (qrexec.MSG_SERVICE_REFUSED, struct.pack("<32s", ident.encode())),
+        )
+
 
 @unittest.skipIf(os.environ.get("SKIP_SOCKET_TESTS"), "socket tests not set up")
 class TestClient(unittest.TestCase):
