@@ -49,29 +49,52 @@ It will generate, for argument ``EXAMPLE``:
 
     example.Perform +EXAMPLE frontendvm backendvm allow
 """
+
 import contextlib
 import fcntl
+import grp
 import logging
 import os
+import re
 import string
 import sys
-import pathlib
 
-from qrexec.policy.parser import FilePolicy
 from qrexec import POLICYPATH
+from qrexec.exc import PolicySyntaxError
+from qrexec.policy.parser import FilePolicy, Rule, get_invalid_characters
 
-POLICY_FILE = POLICYPATH / '60-registered-arguments.policy'
-POLICY_RULE = '{service} +{argument} {frontend} {backend} allow\n'
+POLICY_FILENAME = "60-registered-arguments.policy"
+POLICY_RULE = "{service} +{argument} {frontend} {backend} allow\n"
 
 # core-qrexec/qrexec-lib/qrexec.h
 MAX_ARGUMENT_LEN = 65000
 
 # core-qrexec/daemon/qrexec-daemon.c
-VALID_CHARS = set(map(ord, string.ascii_letters + string.digits + '-._+'))
+VALID_CHARS = set(map(ord, string.ascii_letters + string.digits + "-._+"))
+
+QUBE_NAME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_.-]{0,30}$")
+QUBE_UUID_RE = re.compile(
+    r"^uuid:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+)
+DOM0_UUID = "uuid:00000000-0000-0000-0000-000000000000"
+RESERVED_QUBE_NAMES = frozenset({"dom0", "Domain-0", "none", "default"})
+MAX_RPCNAME_LEN = 255
+
+
+def is_valid_qube_name(name):
+    """Return True if *name* is an explicit, non-reserved qube name."""
+    return (
+        bool(QUBE_NAME_RE.fullmatch(name))
+        and name not in RESERVED_QUBE_NAMES
+        and not name.endswith("-dm")
+    )
+
 
 def die(*args, **kwargs):
+    """Log an error message and exit with status 1."""
     logging.error(*args, **kwargs)
     sys.exit(1)
+
 
 @contextlib.contextmanager
 def _lock():
@@ -88,64 +111,152 @@ def _lock():
 
 
 def main():
-    # pylint: disable=missing-docstring
+    # pylint: disable=missing-docstring,too-many-branches
     logging.basicConfig(
         level=logging.WARNING,
-        filename='/var/log/qubes/policy-register.log',
-        format='%(asctime)s %(message)s')
+        filename="/var/log/qubes/policy-register.log",
+        format="%(asctime)s %(message)s",
+    )
 
-    backend = os.environ['QREXEC_REMOTE_DOMAIN']
-    frontend = os.environ['QREXEC_REQUESTED_TARGET']
-    rpcname = os.environ['QREXEC_SERVICE_ARGUMENT']
+    backend = os.environ.get("QREXEC_REMOTE_DOMAIN", "")
+    frontend = os.environ.get("QREXEC_REQUESTED_TARGET", "")
+    rpcname = os.environ.get("QREXEC_SERVICE_ARGUMENT", "")
 
-    logging.debug('%s %s → %s request, reading argument',
-            rpcname, frontend, backend)
+    if not is_valid_qube_name(backend):
+        die("request refused: invalid backend domain %r", backend)
+    if not (
+        is_valid_qube_name(frontend)
+        or (QUBE_UUID_RE.fullmatch(frontend) and frontend != DOM0_UUID)
+    ):
+        die(
+            "%s: %r → %s request refused: invalid frontend domain",
+            rpcname,
+            frontend,
+            backend,
+        )
+    if (
+        not rpcname
+        or rpcname == "*"
+        or len(rpcname) > MAX_RPCNAME_LEN
+        or get_invalid_characters(rpcname, disallowed="+")
+    ):
+        die(
+            "%r: %s → %s request refused: invalid service name",
+            rpcname,
+            frontend,
+            backend,
+        )
+
+    logging.debug(
+        "%s %s → %s request, reading argument", rpcname, frontend, backend
+    )
 
     untrusted_argument = sys.stdin.buffer.read(MAX_ARGUMENT_LEN)
     untrusted_overflow = sys.stdin.buffer.read(1)
     sys.stdin.buffer.close()
 
     if untrusted_overflow:
-        die('%s: %s → %s request refused: argument too long',
-            rpcname, frontend, backend)
+        die(
+            "%s: %s → %s request refused: argument too long",
+            rpcname,
+            frontend,
+            backend,
+        )
 
     if not untrusted_argument:
-        die('%s: %s → %s request refused: empty argument',
-            rpcname, frontend, backend)
+        die(
+            "%s: %s → %s request refused: empty argument",
+            rpcname,
+            frontend,
+            backend,
+        )
 
     if any(c not in VALID_CHARS for c in untrusted_argument):
-        die('%s: %s → %s request refused: invalid argument',
-            rpcname, frontend, backend)
+        die(
+            "%s: %s → %s request refused: invalid argument",
+            rpcname,
+            frontend,
+            backend,
+        )
 
     # argument may also be too long, so that length of rpcname, separator and
     # argument exceed 64 bytes, but that's fine, the call just wont work
 
     argument = untrusted_argument
     del untrusted_argument
-    argument = argument.decode('ascii', errors='strict')
+    argument = argument.decode("ascii", errors="strict")
 
-    logging.debug('%s %s → %s argument %s',
-            rpcname, frontend, backend, argument)
+    logging.debug(
+        "%s %s → %s argument %s", rpcname, frontend, backend, argument
+    )
 
+    policy_file = POLICYPATH / POLICY_FILENAME
     with _lock():
         # check if the argument isn't registered already
-        policy = FilePolicy()
-        for rule in policy.rules:
-            if rule.service == rpcname and rule.argument == "+" + argument:
-                die('%s: %s → %s %s argument failed: argument already registered',
-                    rpcname, frontend, backend, argument)
-        with open(str(POLICY_FILE), 'a') as file:
-            rule = POLICY_RULE.format(
-                service=rpcname,
-                argument=argument,
-                frontend=frontend,
-                backend=backend)
-            logging.warning('%s: %s → %s %s argument allowed',
-                rpcname, frontend, backend, argument)
-            logging.debug('%s: %s → %s %s adding rule %r',
-                rpcname, frontend, backend, rule)
+        policy = FilePolicy(policy_path=POLICYPATH)
+        for existing_rule in policy.rules:
+            if (
+                existing_rule.service == rpcname
+                and existing_rule.argument == "+" + argument
+            ):
+                die(
+                    "%s: %s → %s %s argument failed: "
+                    "argument already registered",
+                    rpcname,
+                    frontend,
+                    backend,
+                    argument,
+                )
+        rule = POLICY_RULE.format(
+            service=rpcname,
+            argument=argument,
+            frontend=frontend,
+            backend=backend,
+        )
+        try:
+            Rule.from_line(
+                policy,
+                rule,
+                filepath=policy_file,
+                lineno=len(policy.rules) + 1,
+            )
+        except PolicySyntaxError as exc:
+            die(
+                "%s: %s → %s request refused: invalid generated rule: %s",
+                rpcname,
+                frontend,
+                backend,
+                exc,
+            )
+
+        policy_fd = os.open(
+            str(policy_file),
+            os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW,
+            0o664,
+        )
+        with os.fdopen(policy_fd, "a", encoding="utf-8") as file:
+            os.fchmod(file.fileno(), 0o664)
+            try:
+                os.fchown(file.fileno(), -1, grp.getgrnam("qubes").gr_gid)
+            except (PermissionError, KeyError):
+                pass
+            logging.warning(
+                "%s: %s → %s %s argument allowed",
+                rpcname,
+                frontend,
+                backend,
+                argument,
+            )
+            logging.debug(
+                "%s: %s → %s %s adding rule %r",
+                rpcname,
+                frontend,
+                backend,
+                argument,
+                rule,
+            )
             file.write(rule)
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     main()

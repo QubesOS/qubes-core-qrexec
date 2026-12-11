@@ -278,3 +278,146 @@ def test_api_get_files(policy_dir, api):
         PolicyAdminProtocolException, match="contains invalid characters"
     ):
         api.handle_request("policy.GetFiles", "service+param", b"")
+
+
+def _run_register_argument(policy_dir, env_vars, stdin_bytes):
+    import importlib.machinery
+    import importlib.util
+    import io
+    import os
+    from unittest import mock
+
+    script_path = (
+        Path(__file__).resolve().parents[3]
+        / "qubes-rpc-dom0"
+        / "policy.RegisterArgument"
+    )
+    loader = importlib.machinery.SourceFileLoader(
+        "policy_register_argument", str(script_path)
+    )
+    spec = importlib.util.spec_from_loader(loader.name, loader)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    fake_stdin = io.TextIOWrapper(io.BytesIO(stdin_bytes), encoding="utf-8")
+    clean_env = {
+        k: v for k, v in os.environ.items() if not k.startswith("QREXEC_")
+    }
+    clean_env.update(env_vars)
+
+    old_umask = os.umask(0o077)
+    try:
+        with (
+            mock.patch.object(mod, "POLICYPATH", policy_dir),
+            mock.patch.object(
+                mod,
+                "POLICY_FILE",
+                policy_dir / "60-registered-arguments.policy",
+                create=True,
+            ),
+            mock.patch("qrexec.policy.parser.POLICYPATH", policy_dir),
+            mock.patch("logging.basicConfig"),
+            mock.patch.dict(os.environ, clean_env, clear=True),
+            mock.patch("sys.stdin", fake_stdin),
+        ):
+            mod.main()
+    finally:
+        os.umask(old_umask)
+
+
+def test_register_argument_validation_and_mode(policy_dir):
+    import stat
+    from qrexec.policy import parser
+
+    (policy_dir / "90-default.policy").write_text(
+        "* * @anyvm @anyvm deny\n", encoding="utf-8"
+    )
+    reg_file = policy_dir / "60-registered-arguments.policy"
+
+    for bad_env in [
+        {
+            "QREXEC_REMOTE_DOMAIN": "sys-usb",
+            "QREXEC_REQUESTED_TARGET": "work",
+            "QREXEC_SERVICE_ARGUMENT": "u2f.Authenticate+injected",
+        },
+        {
+            "QREXEC_REMOTE_DOMAIN": "sys-usb",
+            "QREXEC_REQUESTED_TARGET": "work",
+            "QREXEC_SERVICE_ARGUMENT": "",
+        },
+        {
+            "QREXEC_REMOTE_DOMAIN": "sys-usb",
+            "QREXEC_REQUESTED_TARGET": "work",
+            "QREXEC_SERVICE_ARGUMENT": "*",
+        },
+        {
+            "QREXEC_REMOTE_DOMAIN": "sys-usb",
+            "QREXEC_REQUESTED_TARGET": (
+                "uuid:00000000-0000-0000-0000-000000000000"
+            ),
+            "QREXEC_SERVICE_ARGUMENT": "u2f.Authenticate",
+        },
+        {
+            "QREXEC_REMOTE_DOMAIN": "sys-usb",
+            "QREXEC_REQUESTED_TARGET": "uuid:not-a-uuid",
+            "QREXEC_SERVICE_ARGUMENT": "u2f.Authenticate",
+        },
+        {
+            "QREXEC_REMOTE_DOMAIN": "sys-usb",
+            "QREXEC_REQUESTED_TARGET": "@anyvm",
+            "QREXEC_SERVICE_ARGUMENT": "u2f.Authenticate",
+        },
+        {
+            "QREXEC_REMOTE_DOMAIN": "sys-usb",
+            "QREXEC_REQUESTED_TARGET": "dom0",
+            "QREXEC_SERVICE_ARGUMENT": "u2f.Authenticate",
+        },
+        {
+            "QREXEC_REMOTE_DOMAIN": "sys-usb",
+            "QREXEC_REQUESTED_TARGET": "stub-dm",
+            "QREXEC_SERVICE_ARGUMENT": "u2f.Authenticate",
+        },
+        {
+            "QREXEC_REMOTE_DOMAIN": "dom0",
+            "QREXEC_REQUESTED_TARGET": "work",
+            "QREXEC_SERVICE_ARGUMENT": "u2f.Authenticate",
+        },
+    ]:
+        with pytest.raises(SystemExit) as exc:
+            _run_register_argument(policy_dir, bad_env, b"KEYHANDLE1")
+        assert exc.value.code == 1
+        assert not reg_file.exists()
+
+    ok_env = {
+        "QREXEC_REMOTE_DOMAIN": "sys-usb",
+        "QREXEC_REQUESTED_TARGET": "work",
+        "QREXEC_SERVICE_ARGUMENT": "u2f.Authenticate",
+    }
+    _run_register_argument(policy_dir, ok_env, b"KH_01+plus.ok")
+    assert reg_file.exists()
+    assert stat.S_IMODE(reg_file.stat().st_mode) == 0o664
+
+    uuid_target = "uuid:42d488d0-1168-44eb-9829-81bde8f43065"
+    _run_register_argument(
+        policy_dir,
+        {**ok_env, "QREXEC_REQUESTED_TARGET": uuid_target},
+        b"KH_UUID",
+    )
+    pol = parser.FilePolicy(policy_path=policy_dir)
+    assert any(
+        r.service == "u2f.Authenticate" and r.argument == "+KH_01+plus.ok"
+        for r in pol.rules
+    )
+    assert any(
+        r.service == "u2f.Authenticate" and r.argument == "+KH_UUID"
+        for r in pol.rules
+    )
+
+    with pytest.raises(SystemExit) as exc:
+        _run_register_argument(
+            policy_dir,
+            {**ok_env, "QREXEC_REQUESTED_TARGET": "personal"},
+            b"KH_01+plus.ok",
+        )
+    assert exc.value.code == 1
