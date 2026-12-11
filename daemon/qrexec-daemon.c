@@ -665,20 +665,20 @@ static int handle_cmdline_body_from_client(int fd, struct msg_header *hdr)
         hdr->len -= default_user_keyword_len_without_colon;
         hdr->len += strlen(default_user);
     }
-    if (libvchan_send(vchan, hdr, sizeof(*hdr)) != sizeof(*hdr))
+    if (!write_vchan_all(vchan, hdr, sizeof(*hdr)))
         handle_vchan_error("send");
     if (use_default_user) {
-        int send_len = strlen(default_user);
-        if (libvchan_send(vchan, params, sizeof(*params)) != sizeof(*params))
+        size_t send_len = strlen(default_user);
+        if (!write_vchan_all(vchan, params, sizeof(*params)))
             handle_vchan_error("send params");
-        if (libvchan_send(vchan, default_user, send_len) != send_len)
+        if (!write_vchan_all(vchan, default_user, send_len))
             handle_vchan_error("send default_user");
-        send_len = len-default_user_keyword_len_without_colon;
-        if (libvchan_send(vchan, buf+default_user_keyword_len_without_colon,
-                    send_len) != send_len)
+        send_len = len - default_user_keyword_len_without_colon;
+        if (!write_vchan_all(vchan, buf + default_user_keyword_len_without_colon,
+                    send_len))
             handle_vchan_error("send buf");
     } else {
-        if (libvchan_send(vchan, params, hdr->len) != (int)hdr->len)
+        if (!write_vchan_all(vchan, params, hdr->len))
             handle_vchan_error("send buf");
     }
     free(params);
@@ -1498,8 +1498,7 @@ void handle_message_from_agent(void)
             if (!untrusted_params3)
                 handle_vchan_error("malloc(service_name)");
 
-            if (libvchan_recv(vchan, untrusted_params3, hdr.len)
-                    != (int)hdr.len) {
+            if (!read_vchan_all(vchan, untrusted_params3, hdr.len)) {
                 free(untrusted_params3);
                 handle_vchan_error("recv params3(service_name)");
             }
@@ -1543,7 +1542,7 @@ fail3:
             if (!untrusted_params4)
                 handle_vchan_error("malloc(service_name)");
 
-            if (libvchan_recv(vchan, untrusted_params4, hdr.len) != (int)hdr.len) {
+            if (!read_vchan_all(vchan, untrusted_params4, hdr.len)) {
                 free(untrusted_params4);
                 handle_vchan_error("recv params4(service_name)");
             }

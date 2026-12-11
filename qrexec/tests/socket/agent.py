@@ -543,6 +543,22 @@ echo "arg: $1, remote domain: $QREXEC_REMOTE_DOMAIN"
         self.assertExpectedStdout(target, b"arg: arg, remote domain: domX\n")
         self.check_dom0(dom0)
 
+    def test_max_size_exec_cmdline(self):
+        util.make_executable_service(
+            self.tempdir,
+            "rpc",
+            "qubes.BigArg",
+            """\
+#!/bin/sh
+printf '%s' "${#QREXEC_SERVICE_ARGUMENT}"
+""",
+        )
+        arg = "A" * 12000
+        target, dom0 = self.execute_qubesrpc(f"qubes.BigArg+{arg}", "domX")
+        target.send_message(qrexec.MSG_DATA_STDIN, b"")
+        self.assertExpectedStdout(target, b"12000")
+        self.check_dom0(dom0)
+
     def test_exec_service(self):
         util.make_executable_service(
             self.tempdir,
