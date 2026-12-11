@@ -603,7 +603,7 @@ static void handle_server_exec_request_init(struct msg_header *hdr)
     params = malloc(hdr->len);
     if (params == NULL)
         handle_vchan_error("buffer alloc");
-    if (libvchan_recv(ctrl_vchan, params, hdr->len) != (int)hdr->len)
+    if (!read_vchan_all(ctrl_vchan, params, hdr->len))
         handle_vchan_error("read exec params");
     params->cmdline[buf_len - 1] = 0;
 

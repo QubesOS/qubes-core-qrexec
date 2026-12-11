@@ -484,6 +484,50 @@ requested_target=anotherdomain
             data, struct.pack("<LL", 0, port) + cmd.encode() + b"\0"
         )
 
+    def test_large_ctrl_vchan_messages(self):
+        agent = self.start_daemon_with_agent()
+        agent.handshake()
+        self.set_policy_params(1, 0)
+
+        big_arg = "S" * 12000
+        big_service = f"qubes.BigService+{big_arg}"
+
+        # MSG_TRIGGER_SERVICE4 over 4 KiB
+        msg_type, data = self.trigger_service(
+            agent, "target_domain", big_service, "id4"
+        )
+        self.assertEqual(msg_type, qrexec.MSG_SERVICE_REFUSED)
+        self.assertEqual(data, struct.pack("<32s", b"id4"))
+
+        # MSG_TRIGGER_SERVICE3 over 4 KiB
+        agent.send_message(
+            qrexec.MSG_TRIGGER_SERVICE3,
+            struct.pack("<64s32s", b"target_domain", b"id3")
+            + big_service.encode()
+            + b"\0",
+        )
+        msg_type, data = agent.recv_message()
+        self.assertEqual(msg_type, qrexec.MSG_SERVICE_REFUSED)
+        self.assertEqual(data, struct.pack("<32s", b"id3"))
+
+        # Explicit-user and DEFAULT-user exec payloads over 4 KiB
+        explicit_cmd = f"user:echo {big_arg}"
+        port = self.client_exec(0, explicit_cmd, qrexec.MSG_JUST_EXEC)
+        msg_type, data = agent.recv_message()
+        self.assertEqual(msg_type, qrexec.MSG_JUST_EXEC)
+        self.assertEqual(
+            data, struct.pack("<LL", 0, port) + explicit_cmd.encode() + b"\0"
+        )
+
+        default_cmd = f"DEFAULT:echo {big_arg}"
+        expected_cmd = f"user:echo {big_arg}"
+        port = self.client_exec(0, default_cmd, qrexec.MSG_JUST_EXEC)
+        msg_type, data = agent.recv_message()
+        self.assertEqual(msg_type, qrexec.MSG_JUST_EXEC)
+        self.assertEqual(
+            data, struct.pack("<LL", 0, port) + expected_cmd.encode() + b"\0"
+        )
+
     def client_exec(
         self,
         domain: int,

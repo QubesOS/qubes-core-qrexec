@@ -56,9 +56,9 @@ int write_vchan_all(libvchan_t *vchan, const void *data, size_t size) {
     pos = 0;
     while (pos < size) {
         ret = libvchan_write(vchan, data+pos, size-pos);
-        if (ret < 0)
+        if (ret <= 0)
             return 0;
-        pos += ret;
+        pos += (size_t)ret;
     }
     return 1;
 }
@@ -70,9 +70,9 @@ int read_vchan_all(libvchan_t *vchan, void *data, size_t size) {
     pos = 0;
     while (pos < size) {
         ret = libvchan_read(vchan, data+pos, size-pos);
-        if (ret < 0)
+        if (ret <= 0)
             return 0;
-        pos += ret;
+        pos += (size_t)ret;
     }
     return 1;
 }
