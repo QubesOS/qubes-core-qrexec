@@ -59,6 +59,139 @@ class AssumeYesForAskResolution(parser.AskResolution):
 
 
 class AgentAskResolution(parser.AskResolution):
+    def _normalize_ask_target(self, target_name):
+        """*target_name* the way it is listed in targets_for_ask"""
+        raw = str(target_name or "")
+        if raw == "@dispvm":
+            raw = str(
+                parser.DispVM.get_dispvm_template(
+                    self.request.source, system_info=self.request.system_info
+                )
+                or ""
+            )
+        prefix = "@dispvm:" if raw.startswith("@dispvm:") else ""
+        try:
+            name = utils.uuid_to_name(
+                self.request.system_info["domains"], raw[len(prefix) :]
+            )
+        except KeyError:
+            return raw
+        if not prefix and parser.is_dom0(name):
+            name = "dom0"
+        return prefix + name
+
+    def _gui_qube(self, target_name):
+        """The qube whose GUI shows *target_name* (the target itself, the
+        template of a disposable, or the relay qube of a RemoteVM) and its
+        system info; (None, None) if unknown."""
+        domains = self.request.system_info["domains"]
+        name = self._normalize_ask_target(target_name)
+        if name.startswith("@dispvm:"):
+            name = name[len("@dispvm:") :]
+        info = domains.get(name)
+        if info and info.get("type") == "RemoteVM":
+            try:
+                name = utils.uuid_to_name(domains, info.get("relayvm") or "")
+            except KeyError:
+                return None, None
+            info = domains.get(name)
+        return name, info
+
+    def _managed_by_guivm(self, target_name, guivm):
+        """Whether *guivm*, a GuiVM other than dom0, owns *target_name*:
+        itself, or a qube it provides the GUI for. Never dom0, nor qubes
+        without a GuiVM other than *guivm* itself (such as sys-gui-gpu). A
+        RemoteVM belongs to the GuiVM of its relay qube."""
+        name, info = self._gui_qube(target_name)
+        if name is None or parser.is_dom0(name):
+            return False
+        return name == guivm or bool(info and info.get("guivm") == guivm)
+
+    def _can_escalate_to_dom0(self, target_name, guivm):
+        """Whether the prompt for *target_name*, dom0 or a qube without a
+        GuiVM, can be shown by dom0 instead of *guivm*: only if dom0 shows
+        *guivm* itself (like sys-gui, unlike sys-gui-gpu)."""
+        guivm_info = self.request.system_info["domains"].get(guivm)
+        if not guivm_info or not parser.is_dom0(guivm_info.get("guivm") or ""):
+            return False
+        name, info = self._gui_qube(target_name)
+        if name is None or name == guivm:
+            return False
+        return parser.is_dom0(name) or bool(info and not info.get("guivm"))
+
+    def _restrict_to_guivm(self, guivm):
+        """Keep the targets *guivm*, a GuiVM other than dom0, may approve,
+        or let dom0 ask instead; return the qube that shows the prompt."""
+        ask_guivm = guivm
+        targets = [
+            target_name
+            for target_name in self.targets_for_ask
+            if self._managed_by_guivm(target_name, guivm)
+        ]
+        # the qube the call asks for: where the rule redirects it, or the
+        # default target of a call to @default (both as the policy lists
+        # them in targets_for_ask), or the called qube
+        redirect = getattr(self.rule.action, "target", None)
+        if isinstance(redirect, str):
+            req_target = "dom0" if parser.is_dom0(redirect) else str(redirect)
+        elif self.request.target == "@default" and self.default_target:
+            req_target = self.default_target
+        else:
+            req_target = self._normalize_ask_target(self.request.target)
+        if (
+            req_target in self.targets_for_ask
+            and req_target not in targets
+            and self.default_target not in targets
+        ):
+            if not self._can_escalate_to_dom0(req_target, guivm):
+                log = logging.getLogger("policy")
+                log.error(
+                    "%s not allowed from %s to %s: GuiVM %s cannot approve it",
+                    self.request.service,
+                    self.request.source,
+                    req_target,
+                    guivm,
+                )
+                self.handle_user_response(False, None)
+                assert False, "handle_user_response should throw"
+            ask_guivm = "dom0"
+            targets = [
+                target_name
+                for target_name in self.targets_for_ask
+                if target_name in targets
+                or self._can_escalate_to_dom0(target_name, guivm)
+            ]
+        elif (
+            self.request.target == "@default"
+            and not self.default_target
+            and not targets
+        ):
+            # a call to @default without a default target, none of whose
+            # targets the GuiVM owns (like qubes-video-companion): dom0 may
+            # ask for dom0 and the qubes without a GuiVM
+            dom0_targets = [
+                target_name
+                for target_name in self.targets_for_ask
+                if self._can_escalate_to_dom0(target_name, guivm)
+            ]
+            if dom0_targets:
+                ask_guivm = "dom0"
+                targets = dom0_targets
+        self.targets_for_ask = targets
+        if self.default_target not in self.targets_for_ask:
+            self.default_target = None
+        if not self.targets_for_ask:
+            log = logging.getLogger("policy")
+            log.error(
+                "%s not allowed from %s: no ask targets managed by GuiVM %s",
+                self.request.service,
+                self.request.source,
+                guivm,
+            )
+            self.handle_user_response(False, None)
+            assert False, "handle_user_response should throw"
+        return ask_guivm
+
     async def execute(self) -> str:
         domains = self.request.system_info["domains"]
         guivm = domains[self.request.source]["guivm"]
@@ -73,21 +206,38 @@ class AgentAskResolution(parser.AskResolution):
             self.handle_user_response(False, None)
             assert False, "handle_user_response should throw"
 
-        # prepare icons
-        icons = {
-            name: domains[name]["icon"]
-            for name in domains.keys()
-            if not name.startswith("uuid:")
-        }
-        for dispvm_base in domains:
-            if (
-                dispvm_base.startswith("uuid:")
-                or not domains[dispvm_base]["template_for_dispvms"]
-            ):
+        ask_guivm = guivm
+        if not parser.is_dom0(guivm):
+            ask_guivm = self._restrict_to_guivm(guivm)
+
+        source_name = utils.uuid_to_name(domains, self.request.source)
+
+        # prepare icons (non-dom0 GuiVMs only receive domains in scope)
+        if parser.is_dom0(ask_guivm):
+            icon_domains = [
+                name for name in domains.keys() if not name.startswith("uuid:")
+            ]
+        else:
+            icon_domains_set = set()
+            if source_name in domains and not source_name.startswith("uuid:"):
+                icon_domains_set.add(source_name)
+            for target_name in self.targets_for_ask:
+                base_name = (
+                    target_name[len("@dispvm:") :]
+                    if target_name.startswith("@dispvm:")
+                    else target_name
+                )
+                base_name = utils.uuid_to_name(domains, base_name)
+                if base_name in domains and not base_name.startswith("uuid:"):
+                    icon_domains_set.add(base_name)
+            icon_domains = sorted(icon_domains_set)
+
+        icons = {name: domains[name]["icon"] for name in icon_domains}
+        for dispvm_base in icon_domains:
+            if not domains[dispvm_base]["template_for_dispvms"]:
                 continue
             dispvm_api_name = "@dispvm:" + dispvm_base
-            icons[dispvm_api_name] = domains[dispvm_base]["icon"]
-            icons[dispvm_api_name] = icons[dispvm_api_name].replace(
+            icons[dispvm_api_name] = domains[dispvm_base]["icon"].replace(
                 "app", "disp"
             )
 
@@ -102,9 +252,20 @@ class AgentAskResolution(parser.AskResolution):
 
         service = "policy.Ask"
         source_domain = "dom0"
-        ask_response = await call_socket_service(
-            guivm, service, source_domain, params
-        )
+        try:
+            ask_response = await call_socket_service(
+                ask_guivm, service, source_domain, params
+            )
+        except (OSError, exc.QubesMgmtException) as err:
+            log = logging.getLogger("policy")
+            log.error(
+                "error calling qrexec-policy-agent in %s for %s: %s",
+                ask_guivm,
+                self.request.service,
+                err,
+            )
+            self.handle_user_response(False, None)
+            assert False, "handle_user_response should throw"
 
         if ask_response == "deny":
             self.handle_user_response(False, None)
