@@ -31,6 +31,8 @@ OPTIONS
 
     Optional buffer size for vchan connection. This size is used as minimum
     size for a buffer in each connection direction (read and write).
+    If buffers larger than the default cannot be allocated, the default
+    size is used instead, with a warning.
     Default: 64KiB.
 
 *target_vmname*
