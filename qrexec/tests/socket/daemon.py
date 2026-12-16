@@ -85,7 +85,7 @@ exit $exit_code
         self.stop_daemon()
         super().tearDown()
 
-    def start_daemon(self):
+    def start_daemon(self, stderr=None):
         policy_program_path = os.path.join(self.tempdir, "qrexec-policy-exec")
         with open(policy_program_path, "w") as f:
             f.write(self.POLICY_PROGRAM.format(tempdir=self.tempdir))
@@ -109,6 +109,7 @@ exit $exit_code
         self.daemon = subprocess.Popen(
             cmd,
             env=env,
+            stderr=stderr,
         )
 
     def stop_daemon(self):
@@ -143,9 +144,9 @@ exit $exit_code
         ) as f:
             f.write(str(exitcode))
 
-    def start_daemon_with_agent(self):
+    def start_daemon_with_agent(self, stderr=None):
         agent = self.connect_agent()
-        self.start_daemon()
+        self.start_daemon(stderr=stderr)
         agent.accept()
         return agent
 
@@ -177,6 +178,32 @@ exit $exit_code
         )
         self.assertEqual(message_type, qrexec.MSG_SERVICE_REFUSED)
         self.assertEqual(data, struct.pack("<32s", ident.encode()))
+
+    def test_trigger_service_handler_killed(self):
+        # a policy program that never answers, like an unanswered prompt
+        self.POLICY_PROGRAM = "#!/bin/sh\nexec sleep 60\n"
+        agent = self.start_daemon_with_agent()
+        agent.handshake()
+
+        ident = "SOCKET11"
+        self.send_trigger_service(
+            agent, "target_domain", "qubes.Service", ident
+        )
+        daemon = psutil.Process(self.daemon.pid)
+        util.wait_until(
+            lambda: len(daemon.children(recursive=True)) == 2,
+            "qrexec-policy-exec not called",
+        )
+        (handler,) = daemon.children()
+        (policy_program,) = handler.children()
+        self.addCleanup(policy_program.kill)
+
+        handler.kill()
+        agent.conn.settimeout(10)
+        self.assertEqual(
+            agent.recv_message(),
+            (qrexec.MSG_SERVICE_REFUSED, struct.pack("<32s", ident.encode())),
+        )
 
     def test_bad_request_id_1(self):
         agent = self.start_daemon_with_agent()
@@ -568,7 +595,7 @@ requested_target=anotherdomain
         )
 
     def test_client_service_connect_unexpected(self):
-        agent = self.start_daemon_with_agent()
+        agent = self.start_daemon_with_agent(stderr=subprocess.PIPE)
         agent.handshake()
 
         client = self.connect_client()
@@ -590,6 +617,12 @@ requested_target=anotherdomain
         # and no message to the agent
         self.daemon.terminate()
         self.assertEqual(agent.recv_all_messages(), [])
+        # and the ident received is logged
+        with self.daemon.stderr:
+            self.assertIn(
+                b"Connection with ident SOCKET11 not requested",
+                self.daemon.stderr.read(),
+            )
 
     def test_client_service_connect_double(self):
         agent = self.start_daemon_with_agent()
