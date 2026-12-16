@@ -22,6 +22,7 @@ import os
 import os.path
 import shlex
 import shutil
+import signal
 import socket
 import struct
 import subprocess
@@ -38,6 +39,16 @@ from qrexec.tests.socket import util
 ROOT_PATH = os.path.abspath(
     os.path.join(os.path.dirname(__file__), "..", "..", "..")
 )
+
+
+def proc_status(pid):
+    # for a multithreaded process, these are the main thread's fields
+    with open(f"/proc/{pid}/status", encoding="utf-8") as status:
+        return dict(line.split(":\t", 1) for line in status)
+
+
+def signal_bit(signum):
+    return 1 << (signum - 1)
 
 
 @unittest.skipIf(os.environ.get("SKIP_SOCKET_TESTS"), "socket tests not set up")
@@ -186,6 +197,74 @@ class TestAgent(TestAgentBase):
         self.start_agent()
         self.connect_dom0()
 
+    def test_no_wakeups_when_idle(self):
+        self.start_agent()
+        dom0 = self.connect_dom0()
+        # Once the main loop handled a request, start-up is over.
+        client = self.connect_client()
+        ident = self.trigger_service(
+            dom0, client, b"target_domain", b"qubes.ServiceName"
+        )
+        dom0.send_message(
+            qrexec.MSG_SERVICE_REFUSED, struct.pack("<32s", ident)
+        )
+        self.assertEqual(client.recvall(8), b"")
+
+        def main_thread():
+            status = proc_status(self.agent.pid)
+            switches = int(status["voluntary_ctxt_switches"]) + int(
+                status["nonvoluntary_ctxt_switches"]
+            )
+            return status["State"][0], int(status["SigBlk"], 16), switches
+
+        # Wait for two matching samples with the main thread asleep and its
+        # signal mask empty, as ppoll() sets it.
+        readings = [main_thread()]
+
+        def sleeps_in_ppoll():
+            readings.append(main_thread())
+            return readings[-2] == readings[-1] == ("S", 0, readings[-1][2])
+
+        util.wait_until(sleeps_in_ppoll, "agent to sleep in ppoll()", 50)
+        time.sleep(3)
+        self.assertEqual(
+            main_thread(), readings[-1], "qrexec-agent woke up while idle"
+        )
+
+    def test_sigterm_while_busy(self):
+        # The agent handles the first refusal, then waits outside ppoll() for
+        # the rest of the second one. SIGTERM must stay blocked there, and
+        # end the main loop before a new trigger connection is accepted.
+        self.start_agent()
+        dom0 = self.connect_dom0()
+        clients = [self.connect_client(), self.connect_client()]
+        refusals = []
+        for client in clients:
+            ident = self.trigger_service(
+                dom0, client, b"target_domain", b"qubes.ServiceName"
+            )
+            refusals.append(
+                struct.pack("<LL32s", qrexec.MSG_SERVICE_REFUSED, 32, ident)
+            )
+        dom0.sendall(refusals[0] + refusals[1][:1])
+        self.assertEqual(clients[0].recvall(8), b"")
+
+        def blocked():
+            return int(proc_status(self.agent.pid)["SigBlk"], 16)
+
+        util.wait_until(
+            lambda: blocked() & signal_bit(signal.SIGCHLD),
+            "agent to wait outside ppoll()",
+        )
+        self.assertTrue(blocked() & signal_bit(signal.SIGTERM))
+        self.agent.terminate()
+        queued = self.connect_client()
+        dom0.sendall(refusals[1][1:])
+        self.assertEqual(self.agent.wait(timeout=10), 0)
+        self.agent = None
+        with self.assertRaises(ConnectionResetError):
+            queued.conn.recv(1)
+
     def _test_just_exec(self, cmd):
         self.start_agent()
 
@@ -291,6 +370,35 @@ exit 1
 
         self.assertExpectedStdout(target, b"Hello world\n")
         self.check_dom0(dom0)
+
+    def test_data_process_sigterm_not_blocked(self):
+        self.start_agent()
+        dom0 = self.connect_dom0()
+        user = getpass.getuser().encode("ascii")
+        dom0.send_message(
+            qrexec.MSG_EXEC_CMDLINE,
+            struct.pack("<LL", self.target_domain, self.target_port)
+            + user
+            + b":true\0",
+        )
+        # It waits for the data vchan with its own signal mask.
+        agent = psutil.Process(self.agent.pid)
+        util.wait_until(
+            lambda: [
+                child
+                for child in agent.children()
+                if child.status() == psutil.STATUS_SLEEPING
+            ],
+            "data handling process to wait for the data vchan",
+            50,
+        )
+        [data_process] = agent.children()
+        blocked = int(proc_status(data_process.pid)["SigBlk"], 16)
+        target = self.connect_target()
+        target.send_message(qrexec.MSG_DATA_STDIN, b"")
+        self.assertExpectedStdout(target, b"")
+        self.check_dom0(dom0)
+        self.assertFalse(blocked & signal_bit(signal.SIGTERM))
 
     def test_trigger_service(self):
         self.start_agent()
