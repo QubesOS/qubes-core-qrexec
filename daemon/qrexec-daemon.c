@@ -609,7 +609,7 @@ static int handle_cmdline_body_from_client(int fd, struct msg_header *hdr)
         }
         if (i > policy_pending_max) {
             LOG(ERROR, "Connection with ident %s not requested or already handled",
-                    policy_pending[i].params.ident);
+                    buf);
             goto terminate;
         }
         policy_pending[i].response_sent = RESPONSE_ALLOW;
