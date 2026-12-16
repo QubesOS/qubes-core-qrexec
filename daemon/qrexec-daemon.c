@@ -819,9 +819,10 @@ static void reap_children(void)
     while ((pid=waitpid(-1, &status, WNOHANG)) > 0) {
         for (i = 0; i <= policy_pending_max; i++) {
             if (policy_pending[i].pid == pid) {
-                if (!WIFEXITED(status))
-                    continue;
-                status = WEXITSTATUS(status);
+                if (WIFSIGNALED(status))
+                    status = 128 + WTERMSIG(status);
+                else
+                    status = WEXITSTATUS(status);
                 if (status != 0) {
                     if (policy_pending[i].response_sent != RESPONSE_PENDING) {
                         LOG(ERROR, "qrexec-policy-exec for connection %s exited with code %d, but the response (%s) was already sent",
