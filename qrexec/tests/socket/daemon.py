@@ -178,6 +178,32 @@ exit $exit_code
         self.assertEqual(message_type, qrexec.MSG_SERVICE_REFUSED)
         self.assertEqual(data, struct.pack("<32s", ident.encode()))
 
+    def test_trigger_service_handler_killed(self):
+        # a policy program that never answers, like an unanswered prompt
+        self.POLICY_PROGRAM = "#!/bin/sh\nexec sleep 60\n"
+        agent = self.start_daemon_with_agent()
+        agent.handshake()
+
+        ident = "SOCKET11"
+        self.send_trigger_service(
+            agent, "target_domain", "qubes.Service", ident
+        )
+        daemon = psutil.Process(self.daemon.pid)
+        util.wait_until(
+            lambda: len(daemon.children(recursive=True)) == 2,
+            "qrexec-policy-exec not called",
+        )
+        (handler,) = daemon.children()
+        (policy_program,) = handler.children()
+        self.addCleanup(policy_program.kill)
+
+        handler.kill()
+        agent.conn.settimeout(10)
+        self.assertEqual(
+            agent.recv_message(),
+            (qrexec.MSG_SERVICE_REFUSED, struct.pack("<32s", ident.encode())),
+        )
+
     def test_bad_request_id_1(self):
         agent = self.start_daemon_with_agent()
         agent.handshake()
