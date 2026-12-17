@@ -19,6 +19,7 @@
 #
 
 import asyncio
+import json
 from contextlib import suppress
 
 import pytest
@@ -29,6 +30,7 @@ import functools
 import unittest
 import unittest.mock
 
+from qrexec.policy.parser import StringPolicy
 from qrexec.tools import qrexec_policy_daemon
 
 server_types = [b"Simple", b"GUI"]
@@ -83,35 +85,28 @@ class TestPolicyDaemon:
 
         server.close()
 
+    @pytest.fixture
+    def policy_cache(self):
+        return Mock()
+
     @asyncio_fixture
-    async def qrexec_server(self, tmp_path, request):
-        mock_policy = Mock()
-        eval_server = await asyncio.start_unix_server(
-            functools.partial(
+    async def qrexec_server(self, tmp_path, policy_cache):
+        servers = {}
+        for name in [*server_types, b"Full"]:
+            handler = functools.partial(
                 qrexec_policy_daemon.handle_qrexec_connection,
                 log=log,
-                policy_cache=mock_policy,
-                check_gui=False,
-                service_name=b"policy.EvalSimple",
-            ),
-            path=str(tmp_path / "socket.Simple"),
-        )
+                policy_cache=policy_cache,
+                service_name=b"policy.Eval" + name,
+            )
+            servers[name] = await asyncio.start_unix_server(
+                handler, path=str(tmp_path / ("socket." + name.decode()))
+            )
 
-        gui_server = await asyncio.start_unix_server(
-            functools.partial(
-                qrexec_policy_daemon.handle_qrexec_connection,
-                log=log,
-                policy_cache=mock_policy,
-                check_gui=True,
-                service_name=b"policy.EvalGUI",
-            ),
-            path=str(tmp_path / "socket.GUI"),
-        )
+        yield servers
 
-        yield {b"Simple": eval_server, b"GUI": gui_server}
-
-        eval_server.close()
-        gui_server.close()
+        for server in servers.values():
+            server.close()
 
     async def send_data(self, server, path, data, qrexec=b""):
         reader, writer = await asyncio.open_unix_connection(
@@ -323,7 +318,7 @@ class TestPolicyDaemon:
         self, mock_request, qrexec_server, tmp_path, mock_system
     ):
         data = b"policy.EvalGUI+d c keyword adminvm\0c\0a"
-        assert len(qrexec_server) == 2
+        assert len(qrexec_server) == 3
         assert (
             await self.send_data(qrexec_server[b"GUI"], tmp_path, data, b"GUI")
             == b""
@@ -355,7 +350,7 @@ class TestPolicyDaemon:
         self, mock_request, qrexec_server, tmp_path, mock_system
     ):
         data = b"policy.EvalGUI+d c keyword adminvm\0a\0c"
-        assert len(qrexec_server) == 2
+        assert len(qrexec_server) == 3
         assert (
             await self.send_data(qrexec_server[b"GUI"], tmp_path, data, b"GUI")
             == b""
@@ -612,3 +607,94 @@ class TestPolicyDaemon:
         )
 
         mock_request.assert_not_called()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "query, expected",
+        [
+            (b"a\0@default", {"action": "allow", "target": "c"}),
+            (
+                b"a\0b",
+                {
+                    "action": "ask",
+                    "targets": ["@dispvm:b", "b", "c"],
+                    "default_target": "b",
+                },
+            ),
+            (b"b\0a", {"action": "deny"}),
+            (b"a\0a", {"action": "deny"}),
+            (b"a\0@dispvm:b", {"action": "allow", "target": "@dispvm:b"}),
+            (b"a\0@dispvm", {"action": "allow", "target": "@dispvm:b"}),
+            (b"c\0@default", None),
+            (b"a\0c", None),
+            (b"a\0@dispvm:c", None),
+            (b"a\0missing", None),
+            (b"a\0@dispvm:@default", None),
+        ],
+    )
+    async def test_eval_full(
+        self,
+        qrexec_server,
+        tmp_path,
+        mock_system,
+        policy_cache,
+        query,
+        expected,
+    ):
+        """Return the full decision only for authorized endpoints."""
+        domains = mock_system.return_value["domains"]
+        for name, info in domains.items():
+            info.update(
+                uuid=name, template_for_dispvms=True, default_dispvm="b"
+            )
+        policy_cache.get_policy.return_value = StringPolicy(policy="""
+            policy.EvalFull +d c dom0 allow
+            policy.EvalFull +d c @tag:guivm-c allow target=dom0
+            d + a @default allow target=c
+            d + a b ask default_target=b
+            d + a a allow
+            d + a @dispvm:b allow
+            d + b a deny
+        """)
+        data = b"policy.EvalFull+d c keyword adminvm\0" + query
+        reply = await self.send_data(
+            qrexec_server[b"Full"], tmp_path, data, b"Full"
+        )
+        if expected is None:
+            assert reply == b""
+        else:
+            assert json.loads(reply) == expected
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "caller, rule, expected",
+        [
+            (b"dom0", "", True),
+            (b"c", "policy.EvalFull +d+arg c a allow target=dom0", True),
+            (b"c", "policy.EvalFull +d c a allow target=dom0", False),
+            (b"c", "policy.EvalFull +d+arg c a allow", False),
+            (b"c", "policy.EvalFull +d+arg c a ask target=dom0", False),
+        ],
+    )
+    async def test_eval_full_argument(
+        self,
+        qrexec_server,
+        tmp_path,
+        mock_system,
+        policy_cache,
+        caller,
+        rule,
+        expected,
+    ):
+        """Check the argument in both the query grant and the actual rule."""
+        policy_cache.get_policy.return_value = StringPolicy(
+            policy=rule + "\nd +arg a @default allow target=b"
+        )
+        data = b"policy.EvalFull+d+arg %s keyword adminvm\0a\0@default" % caller
+        reply = await self.send_data(
+            qrexec_server[b"Full"], tmp_path, data, b"Full"
+        )
+        if expected:
+            assert json.loads(reply) == {"action": "allow", "target": "b"}
+        else:
+            assert reply == b""
