@@ -15,11 +15,6 @@ VCHANLIBS := $(shell pkg-config --libs vchan)
 LIBDIR ?= /usr/lib
 INCLUDEDIR ?= /usr/include
 
-_XENSTORE_H=$(shell ls /usr/include/xenstore.h 2>/dev/null)
-ifneq "$(_XENSTORE_H)" ""
-QUBES_CFLAGS += -DUSE_XENSTORE_H
-endif
-
 
 all: libqrexec-utils.so
 libqrexec-utils.so.$(SO_VER): unix-server.o ioall.o buffer.o exec.o txrx-vchan.o write-stdin.o replace.o remote.o process_io.o log.o toml.o open_logger.o vchan_timeout.o
