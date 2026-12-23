@@ -41,6 +41,7 @@ POLICYPATH = pathlib.Path("/etc/qubes/policy.d")
 RUNTIME_POLICY_PATH = pathlib.Path("/run/qubes/policy.d")
 POLICYSOCKET = pathlib.Path("/var/run/qubes/policy.sock")
 POLICY_EVAL_SOCKET = pathlib.Path("/etc/qubes-rpc/policy.EvalSimple")
+POLICY_FULL_SOCKET = pathlib.Path("/etc/qubes-rpc/policy.EvalFull")
 POLICY_GUI_SOCKET = pathlib.Path("/etc/qubes-rpc/policy.EvalGUI")
 INCLUDEPATH = POLICYPATH / "include"
 RUNTIME_INCLUDE_PATH = RUNTIME_POLICY_PATH / "include"

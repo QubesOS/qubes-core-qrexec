@@ -20,6 +20,7 @@
 
 import argparse
 import functools
+import json
 import pathlib
 import asyncio
 import logging
@@ -31,9 +32,12 @@ from .. import (
     POLICYPATH,
     POLICYSOCKET,
     POLICY_EVAL_SOCKET,
+    POLICY_FULL_SOCKET,
     POLICY_GUI_SOCKET,
     RUNTIME_POLICY_PATH,
 )
+from ..exc import AccessDenied
+from ..policy import parser
 from ..policy.utils import PolicyCache
 
 argparser = argparse.ArgumentParser(description="Evaluate qrexec policy daemon")
@@ -56,6 +60,12 @@ argparser.add_argument(
     type=pathlib.Path,
     default=POLICY_EVAL_SOCKET,
     help="Use alternative policy eval socket path",
+)
+argparser.add_argument(
+    "--full-socket-path",
+    type=pathlib.Path,
+    default=POLICY_FULL_SOCKET,
+    help="Use alternative policy full eval socket path",
 )
 argparser.add_argument(
     "--gui-socket-path",
@@ -177,11 +187,71 @@ async def _extract_qrexec_parameters(reader):
     return invoked_service, service_argument, remote_domain
 
 
+def _authorize_query(policy, system_info, *, caller, service, source, target):
+    domains = system_info["domains"]
+
+    def check(qube):
+        if qube not in domains:
+            raise AccessDenied("query not allowed")
+        if caller == "dom0":
+            return
+        request = parser.Request(
+            "policy.EvalFull",
+            "+" + service,
+            caller,
+            qube,
+            system_info=system_info,
+        )
+        result = policy.evaluate(request)
+        if not isinstance(result, parser.AllowResolution) or not parser.is_dom0(
+            result.target
+        ):
+            raise AccessDenied("query not allowed")
+
+    check(source)
+    if target == "@default":
+        return
+    if target == "@dispvm":
+        target = domains[source].get("default_dispvm")
+    elif target.startswith("@dispvm:"):
+        target = target[len("@dispvm:") :]
+    elif target == "@adminvm":
+        target = "dom0"
+    check(target)
+
+
+def _eval_full(policy, system_info, *, caller, service, source, target):
+    _authorize_query(
+        policy,
+        system_info,
+        caller=caller,
+        service=service,
+        source=source,
+        target=target,
+    )
+    name, _, argument = service.partition("+")
+    try:
+        request = parser.Request(
+            name, "+" + argument, source, target, system_info=system_info
+        )
+        result = policy.evaluate(request)
+        if isinstance(result, parser.AskResolution):
+            return {
+                "action": "ask",
+                "targets": sorted(result.targets_for_ask),
+                "default_target": result.default_target,
+            }
+        if result.target == source:
+            raise AccessDenied("loopback qrexec connection not supported")
+        return {"action": "allow", "target": result.target}
+    except AccessDenied:
+        return {"action": "deny"}
+
+
 # pylint: disable=too-many-return-statements,too-many-arguments,too-many-positional-arguments
 async def qrexec_policy_eval(
     log,
     policy_cache,
-    check_gui,
     service_name,
     reader,
     writer,
@@ -234,7 +304,12 @@ async def qrexec_policy_eval(
 
         # these throw exceptions if the domain name is not valid
         sanitize_domain_name(untrusted_source, True)
-        sanitize_domain_name(untrusted_target, True)
+        target_name = untrusted_target
+        if service_name == b"policy.EvalFull" and target_name.startswith(
+            "@dispvm:"
+        ):
+            target_name = target_name[len("@dispvm:") :]
+        sanitize_domain_name(target_name, True)
         ### SANITIZE END
         source, intended_target = untrusted_source, untrusted_target
     except (ValueError, UnicodeError):
@@ -244,7 +319,7 @@ async def qrexec_policy_eval(
         return
 
     system_info = get_system_info()
-    if check_gui:
+    if service_name == b"policy.EvalGUI":
         domains = system_info["domains"]
         tag = "guivm-" + remote_domain
         for i in (source, intended_target):
@@ -258,16 +333,35 @@ async def qrexec_policy_eval(
                 )
                 return
 
-    result = await handle_request(
-        source=source,
-        intended_target=intended_target,
-        service_and_arg=service_queried.decode("ascii", "strict"),
-        assume_yes_for_ask=True,
-        just_evaluate=True,
-        log=log,
-        policy_cache=policy_cache,
-        system_info=system_info,
-    )
+    service = service_queried.decode("ascii", "strict")
+    if service_name == b"policy.EvalFull":
+        try:
+            result = json.dumps(
+                _eval_full(
+                    policy_cache.get_policy(),
+                    system_info,
+                    caller=remote_domain,
+                    service=service,
+                    source=source,
+                    target=intended_target,
+                )
+            )
+        except AccessDenied as err:
+            log.warning(
+                "policy.EvalFull query from %s denied: %s", remote_domain, err
+            )
+            return
+    else:
+        result = await handle_request(
+            source=source,
+            intended_target=intended_target,
+            service_and_arg=service,
+            assume_yes_for_ask=True,
+            just_evaluate=True,
+            log=log,
+            policy_cache=policy_cache,
+            system_info=system_info,
+        )
 
     writer.write(result.encode("ascii", "strict") + b"\n")
     await writer.drain()
@@ -275,7 +369,7 @@ async def qrexec_policy_eval(
 
 # pylint: disable=too-many-arguments
 async def handle_qrexec_connection(
-    reader, writer, *, log, policy_cache, check_gui, service_name
+    reader, writer, *, log, policy_cache, service_name
 ):
     """
     Handle a connection to the qrexec policy socket.
@@ -298,7 +392,6 @@ async def handle_qrexec_connection(
         await qrexec_policy_eval(
             log,
             policy_cache,
-            check_gui,
             service_name,
             reader,
             writer,
@@ -318,7 +411,13 @@ async def start_serving(args=None):
     log = logging.getLogger("policy")
     log.setLevel(logging.INFO)
 
-    for i in (args.eval_socket_path, args.gui_socket_path, args.socket_path):
+    services = {
+        b"policy.EvalSimple": args.eval_socket_path,
+        b"policy.EvalGUI": args.gui_socket_path,
+        b"policy.EvalFull": args.full_socket_path,
+    }
+    paths = [args.socket_path, *services.values()]
+    for i in paths:
         try:
             os.unlink(i)
         except FileNotFoundError:
@@ -330,36 +429,21 @@ async def start_serving(args=None):
         path=args.socket_path,
     )
 
-    eval_server = await asyncio.start_unix_server(
-        functools.partial(
+    servers = [policy_server]
+    for service_name, path in services.items():
+        handler = functools.partial(
             handle_qrexec_connection,
             log=log,
             policy_cache=policy_cache,
-            check_gui=False,
-            service_name=b"policy.EvalSimple",
-        ),
-        path=args.eval_socket_path,
-    )
+            service_name=service_name,
+        )
+        servers.append(await asyncio.start_unix_server(handler, path=path))
 
-    gui_eval_server = await asyncio.start_unix_server(
-        functools.partial(
-            handle_qrexec_connection,
-            log=log,
-            policy_cache=policy_cache,
-            check_gui=True,
-            service_name=b"policy.EvalGUI",
-        ),
-        path=args.gui_socket_path,
-    )
-
-    for i in (args.eval_socket_path, args.gui_socket_path, args.socket_path):
+    for i in paths:
         os.chmod(i, 0o660)
 
     await asyncio.wait(
-        [
-            asyncio.create_task(server.serve_forever())
-            for server in (policy_server, eval_server, gui_eval_server)
-        ]
+        [asyncio.create_task(server.serve_forever()) for server in servers]
     )
 
 
