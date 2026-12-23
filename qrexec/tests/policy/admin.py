@@ -18,7 +18,12 @@
 #
 
 from pathlib import Path
+import importlib.machinery
+import io
+import os
 import tempfile
+import types
+from unittest import mock
 
 import pytest
 
@@ -256,8 +261,6 @@ def test_api_get_files(policy_dir, api):
         (policy_dir / "compat.policy").write_text("!compat-4.0")
         other_dir = Path(other_dir_name)
 
-        from unittest import mock
-
         with mock.patch(
             "qrexec.policy.parser_compat.POLICYPATH_OLD", other_dir
         ):
@@ -278,3 +281,61 @@ def test_api_get_files(policy_dir, api):
         PolicyAdminProtocolException, match="contains invalid characters"
     ):
         api.handle_request("policy.GetFiles", "service+param", b"")
+
+
+def register_argument(policy_dir, runtime_dir, service, argument):
+    script = (
+        Path(__file__).resolve().parents[3]
+        / "qubes-rpc-dom0"
+        / "policy.RegisterArgument"
+    )
+    if not script.exists():
+        pytest.skip("policy.RegisterArgument is not in this tree")
+    loader = importlib.machinery.SourceFileLoader("register", str(script))
+    module = types.ModuleType(loader.name)
+    loader.exec_module(module)
+    environ = {
+        "QREXEC_REMOTE_DOMAIN": "sys-usb",
+        "QREXEC_REQUESTED_TARGET": "work",
+        "QREXEC_SERVICE_ARGUMENT": service,
+    }
+    with (
+        mock.patch.multiple(
+            module,
+            POLICYPATH=policy_dir,
+            POLICY_FILE=policy_dir / "60-registered-arguments.policy",
+        ),
+        mock.patch.multiple(
+            "qrexec.policy.parser",
+            POLICYPATH=policy_dir,
+            RUNTIME_POLICY_PATH=runtime_dir,
+        ),
+        mock.patch("logging.basicConfig"),
+        mock.patch.dict(os.environ, environ),
+        mock.patch("sys.stdin", io.TextIOWrapper(io.BytesIO(argument))),
+    ):
+        module.main()
+
+
+def test_register_argument(policy_dir, tmp_path):
+    register_argument(policy_dir, tmp_path, "u2f.Authenticate", b"KEY1")
+    assert (policy_dir / "60-registered-arguments.policy").read_text() == (
+        "u2f.Authenticate +KEY1 work sys-usb allow\n"
+    )
+
+
+@pytest.mark.parametrize(
+    "service, reason",
+    [
+        ("u2f.Authenticate+x", "contains invalid characters"),
+        ("", "wrong number of fields"),
+    ],
+)
+def test_register_argument_invalid_service(
+    policy_dir, tmp_path, caplog, service, reason
+):
+    with pytest.raises(SystemExit) as exc:
+        register_argument(policy_dir, tmp_path, service, b"KEY1")
+    assert exc.value.code == 1
+    assert not (policy_dir / "60-registered-arguments.policy").exists()
+    assert reason in caplog.text

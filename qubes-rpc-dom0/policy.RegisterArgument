@@ -57,7 +57,8 @@ import string
 import sys
 import pathlib
 
-from qrexec.policy.parser import FilePolicy
+from qrexec.exc import PolicySyntaxError
+from qrexec.policy.parser import FilePolicy, Rule
 from qrexec import POLICYPATH
 
 POLICY_FILE = POLICYPATH / '60-registered-arguments.policy'
@@ -134,12 +135,17 @@ def main():
             if rule.service == rpcname and rule.argument == "+" + argument:
                 die('%s: %s → %s %s argument failed: argument already registered',
                     rpcname, frontend, backend, argument)
+        rule = POLICY_RULE.format(
+            service=rpcname,
+            argument=argument,
+            frontend=frontend,
+            backend=backend)
+        try:
+            Rule.from_line(policy, rule, filepath=POLICY_FILE, lineno=None)
+        except PolicySyntaxError as err:
+            die('%s: %s → %s %s argument failed: %s',
+                rpcname, frontend, backend, argument, err)
         with open(str(POLICY_FILE), 'a') as file:
-            rule = POLICY_RULE.format(
-                service=rpcname,
-                argument=argument,
-                frontend=frontend,
-                backend=backend)
             logging.warning('%s: %s → %s %s argument allowed',
                 rpcname, frontend, backend, argument)
             logging.debug('%s: %s → %s %s adding rule %r',
