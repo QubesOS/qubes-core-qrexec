@@ -255,9 +255,6 @@ static int do_fork_exec(const char *prog,
         int *stderr_fd)
 {
     int inpipe[2], outpipe[2], errpipe[2], retval;
-#ifndef SOCK_CLOEXEC
-#define SOCK_CLOEXEC 0
-#endif
     if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, inpipe) ||
             socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, outpipe)) {
         PERROR("socketpair");
