@@ -50,13 +50,3 @@ POLICYPATH_OLD = pathlib.Path("/etc/qubes-rpc/policy")
 RPCNAME_ALLOWED_CHARSET = frozenset(
     string.ascii_uppercase + string.ascii_lowercase + string.digits + "+-._"
 )
-
-DEFAULT_POLICY = """\
-## Policy file automatically created on first service call.
-## Fell free to edit.
-## Note that policy parsing stops at the first match
-
-## Please use a single # to start your custom comments
-
-@anyvm  @anyvm  ask
-"""

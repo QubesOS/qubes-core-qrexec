@@ -1122,21 +1122,14 @@ static enum policy_response connect_daemon_socket(
             }
             if (close(fds[1]))
                 abort();
-            char remote_domain_id_str[10];
-            int v = snprintf(remote_domain_id_str, sizeof(remote_domain_id_str), "%d",
-                    remote_domain_id);
-            if (v >= 1 && v < (int)sizeof(remote_domain_id_str)) {
-                execl(policy_program,
-                        "qrexec-policy-exec",
-                        "--",
-                        remote_domain_name,
-                        target_domain,
-                        requested_service_name,
-                        NULL);
-                PERROR("execl");
-            } else {
-                PERROR("snprintf");
-            }
+            execl(policy_program,
+                    "qrexec-policy-exec",
+                    "--",
+                    remote_domain_name,
+                    target_domain,
+                    requested_service_name,
+                    NULL);
+            PERROR("execl");
             daemon__exit(QREXEC_EXIT_PROBLEM);
         default:
             if (close(fds[1]))

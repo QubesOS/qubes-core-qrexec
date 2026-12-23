@@ -48,12 +48,8 @@ def _sanitize_char(input_char: str, extra_allowed_characters: Set[str]) -> str:
     return result
 
 
-# This function needs to be synchronized with qrexec-daemon.c's sanitize_name()
-# from the qubes-core-admin-linux repository.
-#
-# See https://github.com/QubesOS/qubes-core-admin-linux/blob/
-#  4f0878ccbf8a95f8264b54d2b6f4dc433ca0793a/qrexec/qrexec-daemon.c#L627-L646
-#
+# This function needs to be synchronized with sanitize_name() in
+# daemon/qrexec-daemon.c.
 def _sanitize_name(
     input_string: str,
     extra_allowed_characters: Set[str],
@@ -93,12 +89,8 @@ def qubesd_call(
         socket_path = QUBESD_INTERNAL_SOCK
     else:
         socket_path = QUBESD_SOCK
-    try:
-        client_socket = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        client_socket.connect(socket_path)
-    except IOError:  # pylint: disable=try-except-raise
-        # TODO:
-        raise
+    client_socket = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    client_socket.connect(socket_path)
 
     # src, method, dest, arg
     call_header = f"{method}+{arg or ''} dom0 name {dest}\0"
