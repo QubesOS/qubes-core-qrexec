@@ -2729,6 +2729,49 @@ requested_target=test-remotevm1
 service=qubesair.SSHProxy+test-remotevm1+test.Service+argument""",
         )
 
+    def test_135_execute_remotevm_chosen_in_ask(self):
+        asyncio.run(self._test_135_execute_remotevm_chosen_in_ask())
+
+    async def _test_135_execute_remotevm_chosen_in_ask(self):
+        policy = parser.StringPolicy(policy="* * test-vm1 @anyvm ask")
+        resolution = policy.evaluate(self.gen_req("test-vm1", "@default"))
+        resolution = resolution.handle_user_response(True, "test-remotevm1")
+        result = await resolution.execute()
+        self.assertEqual(
+            result,
+            """\
+user=DEFAULT
+result=allow
+target=test-relayvm1
+target_uuid=uuid:355304b8-bd5e-4699-9a2b-b6864fc26f6b
+autostart=True
+requested_target=@default
+service=qubesair.SSHProxy+test-remotevm1+test.Service+argument""",
+        )
+
+    def test_136_execute_remotevm_redirected_by_uuid(self):
+        asyncio.run(self._test_136_execute_remotevm_redirected_by_uuid())
+
+    async def _test_136_execute_remotevm_redirected_by_uuid(self):
+        policy = parser.StringPolicy(
+            policy="""\
+            * * test-vm1 @anyvm allow target=uuid:3d225b39-88e9-4696-8978-b27c1360e041"""
+        )
+        request = self.gen_req("test-vm1", "test2-remotevm2")
+        resolution = policy.evaluate(request)
+        result = await resolution.execute()
+        self.assertEqual(
+            result,
+            """\
+user=DEFAULT
+result=allow
+target=test-relayvm1
+target_uuid=uuid:355304b8-bd5e-4699-9a2b-b6864fc26f6b
+autostart=True
+requested_target=test2-remotevm2
+service=qubesair.SSHProxy+test-remotevm1+test.Service+argument""",
+        )
+
 
 # class TC_30_Misc(qubes.tests.QubesTestCase):
 class TC_50_Misc(ParserTestCase):

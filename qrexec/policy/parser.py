@@ -860,7 +860,7 @@ class AllowResolution(AbstractResolution):
             relayvm_info = request.system_info["domains"][relayvm_name]
             transport_rpc = target_info["transport_rpc"]
 
-            service = f"{transport_rpc}+{request.target}+{request.service}"
+            service = f"{transport_rpc}+{target_info['name']}+{request.service}"
             service += f"{request.argument}"
             lines.extend(
                 [
