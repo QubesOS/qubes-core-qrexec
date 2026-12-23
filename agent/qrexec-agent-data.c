@@ -326,6 +326,7 @@ pid_t handle_new_process(int type, int connect_domain, int connect_port,
 {
     int exit_code;
     pid_t pid;
+    sigset_t sigterm;
     assert(type != MSG_SERVICE_CONNECT);
 
     switch (pid=fork()){
@@ -339,6 +340,11 @@ pid_t handle_new_process(int type, int connect_domain, int connect_port,
     }
 
     /* child process */
+    /* the main loop blocks SIGTERM, don't pass that on to the programs this
+     * process starts */
+    sigemptyset(&sigterm);
+    sigaddset(&sigterm, SIGTERM);
+    sigprocmask(SIG_UNBLOCK, &sigterm, NULL);
     exit_code = handle_new_process_common(type, connect_domain, connect_port,
                                           cmd, 0, cmdline_for_logging);
     exit(exit_code);
