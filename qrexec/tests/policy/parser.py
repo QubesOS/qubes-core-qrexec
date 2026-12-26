@@ -1722,6 +1722,11 @@ class TC_40_evaluate(ParserTestCase):
             ),
         )
 
+    def test_044_eval_ask_unknown_source(self):
+        policy = parser.StringPolicy(policy="* * @anyvm @anyvm ask")
+        with self.assertRaisesRegex(exc.AccessDenied, "no-such-vm"):
+            policy.evaluate(self.gen_req("no-such-vm", "test-vm1"))
+
     def test_041_eval_ask(self):
         for i in self.system_info["domains"].values():
             assert not i["name"].startswith("uuid:")
