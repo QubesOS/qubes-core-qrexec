@@ -512,3 +512,15 @@ def test_034_allow_policy_exec(policy, agent_service):
                 )
             ),
         ]
+
+
+def test_050_invalid_target(policy, agent_service, caplog):
+    policy.set_allow("test-vm1")
+    with caplog.at_level("INFO"):
+        retval = qrexec_policy_exec.get_result(
+            ["source", "@nonsense", "service+arg"]
+        )
+    assert retval == "result=deny"
+    assert "denied: " in caplog.text
+    assert "error loading policy" not in caplog.text
+    assert agent_service.mock_calls == []

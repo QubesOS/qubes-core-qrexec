@@ -373,19 +373,24 @@ async def handle_request(
         else:
             allow_resolution_class = allow_resolution_type
 
-        request = parser.Request(
-            service,
-            argument,
-            source,
-            intended_target,
-            system_info=system_info,
-            **prepare_resolution_types(
-                just_evaluate=just_evaluate,
-                assume_yes_for_ask=assume_yes_for_ask,
-                allow_resolution_type=allow_resolution_class,
-            ),
-            requested_source=requested_source,
-        )
+        try:
+            request = parser.Request(
+                service,
+                argument,
+                source,
+                intended_target,
+                system_info=system_info,
+                **prepare_resolution_types(
+                    just_evaluate=just_evaluate,
+                    assume_yes_for_ask=assume_yes_for_ask,
+                    allow_resolution_type=allow_resolution_class,
+                ),
+                requested_source=requested_source,
+            )
+        except exc.PolicySyntaxError as err:
+            # the policy is loaded already, this is the target from the caller
+            log.info("%s denied: %s", log_prefix, err)
+            return "result=deny"
         resolution = policy.evaluate(request)
         return await resolution.execute()
 
