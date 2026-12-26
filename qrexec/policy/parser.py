@@ -1896,6 +1896,9 @@ class AbstractPolicy(AbstractParser):
         targets: Set[str] = set()
         info: SystemInfo = request.system_info["domains"]
         source = request.source
+        if source not in info:
+            # policy.EvalSimple accepts any name
+            raise AccessDenied(f"unknown source qube: {source}")
         if source.startswith("uuid:"):
             source_uuid, source_name = source, info[source]["name"]
         else:
