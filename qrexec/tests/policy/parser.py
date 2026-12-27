@@ -1487,6 +1487,59 @@ class TC_20_Policy(ParserTestCase):
             ["test-standalone", "@dispvm:test-vm4", "test-vm3"],
         )
 
+    def test_021_collect_targets_for_ask_adminvm_deny(self):
+        ask = "* * test-vm1 @adminvm ask\n* * test-vm1 @anyvm ask"
+        cases = [
+            ("@adminvm deny", "* * test-vm1 * ask"),
+            (
+                "@adminvm deny",
+                "* * test-vm1 @anyvm ask\n* * @anyvm @default allow target=dom0",
+            ),
+            ("dom0 deny", ask),
+            (
+                "uuid:00000000-0000-0000-0000-000000000000 deny",
+                ask,
+            ),
+            ("@type:AdminVM deny", ask),
+        ]
+        for deny, ask_rules in cases:
+            with self.subTest(deny=deny, ask_rules=ask_rules):
+                policy = parser.StringPolicy(
+                    policy=f"* * test-vm1 {deny}\n{ask_rules}"
+                )
+                resolution = policy.evaluate(
+                    self.gen_req("test-vm1", "@default")
+                )
+                self.assertNotIn("dom0", resolution.targets_for_ask)
+                with self.assertRaises(exc.AccessDenied):
+                    resolution.handle_user_response(True, "dom0")
+
+        policy = parser.StringPolicy(
+            policy="* * test-vm1 @adminvm ask\n* * test-vm1 @anyvm ask"
+        )
+        resolution = policy.evaluate(self.gen_req("test-vm1", "@default"))
+        self.assertIn("dom0", resolution.targets_for_ask)
+        self.assertEqual(
+            resolution.handle_user_response(True, "dom0").target, "dom0"
+        )
+
+    def test_022_compat40_adminvm_deny(self):
+        policy = parser.StringPolicy(
+            policy={"__main__": """
+                !compat-4.0
+                my.Svc  * test-vm1 * ask
+            """},
+            policy_compat={"my.Svc+foo": "test-vm1 test-vm2 allow"},
+        )
+        request = parser.Request(
+            "my.Svc",
+            "+foo",
+            "test-vm1",
+            "test-vm2",
+            system_info=self.system_info,
+        )
+        self.assertNotIn("dom0", policy.collect_targets_for_ask(request))
+
 
 class TC_30_Resolution(ParserTestCase):
     def setUp(self):
