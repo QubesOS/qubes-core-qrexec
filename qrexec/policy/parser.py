@@ -816,6 +816,8 @@ class AllowResolution(AbstractResolution):
                     f"requested_target={request.target}",
                 ]
             )
+            if request.requested_source:
+                lines.append(f"policy_source={request.source}")
             return "\n".join(lines)
 
         # DispVM case
