@@ -1920,7 +1920,10 @@ class AbstractPolicy(AbstractParser):
                         # is unlikely to happen except by user request or DispVM
                         # name reuse.  The latter will not happen for a week and
                         # so is unlikely to confuse humans.
-                        expansion.add(uuid_to_name(info, potential_target))
+                        target_name = uuid_to_name(info, potential_target)
+                        if is_dom0(target_name):
+                            target_name = "dom0"
+                        expansion.add(target_name)
                     except KeyError:
                         continue
                 if isinstance(rule.action, Action.deny.value):
@@ -1936,11 +1939,6 @@ class AbstractPolicy(AbstractParser):
             )
             if dispvm is not None:
                 targets.add(dispvm)
-
-        # expand other keywords
-        if "@adminvm" in targets:
-            targets.remove("@adminvm")
-            targets.add("dom0")
 
         # XXX remove when #951 gets fixed
         if source_name in targets:
