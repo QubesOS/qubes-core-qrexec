@@ -98,14 +98,14 @@ def policy():
         mock_policy.return_value = policy
         yield policy
 
-    assert mock_policy.mock_calls == [
-        mock.call(
-            policy_path=[
-                PosixPath("/run/qubes/policy.d"),
-                PosixPath("/etc/qubes/policy.d"),
-            ]
-        ),
-    ]
+    # the policy is loaded again when the answer to an ask arrives
+    load = mock.call(
+        policy_path=[
+            PosixPath("/run/qubes/policy.d"),
+            PosixPath("/etc/qubes/policy.d"),
+        ]
+    )
+    assert mock_policy.mock_calls in ([load], [load, load])
 
 
 @pytest.fixture(autouse=True)
