@@ -53,9 +53,12 @@ class TestDaemon(unittest.TestCase):
     POLICY_PROGRAM = """\
 #!/bin/sh
 
-# -- remote_name target_name service_name
+# [options] -- remote_name target_name service_name
 echo "$@" > {tempdir}/qrexec-policy-params
+while [ "$#" -gt 0 ] && [ "$1" != "--" ]; do shift; done
+[ "$#" -gt 0 ] && shift
 
+target_name=$2
 sleep $(cat {tempdir}/qrexec-policy-sleep || echo 0)
 exit_code=$(cat {tempdir}/qrexec-policy-exitcode || echo 1)
 
@@ -65,8 +68,8 @@ if [ "$exit_code" -eq 0 ]; then
     printf 'result=allow\n'
     printf 'autostart=True\n'
     printf 'user=toto\n'
-    printf 'target=%s\n' "$3"
-    printf 'requested_target=%s\n' "$3"
+    printf 'target=%s\n' "$target_name"
+    printf 'requested_target=%s\n' "$target_name"
 else
     # Deny response
     echo "result=deny"
@@ -392,6 +395,31 @@ requested_target=anotherdomain
         self.assertEqual(message_type, qrexec.MSG_EXEC_CMDLINE)
         self.assertTrue(
             os.path.exists(os.path.join(self.tempdir, "qrexec-policy-params"))
+        )
+
+    def test_new_style_request_requested_source(self):
+        agent = self.start_daemon_with_agent()
+        agent.handshake()
+
+        self.set_policy_params(1, 1)
+        self.send_trigger_service(
+            agent,
+            "target_domain",
+            "qubes.Service",
+            "ab",
+            source_domain_name="remote_domain",
+        )
+        message_type, data = agent.recv_message()
+        self.assertEqual(message_type, qrexec.MSG_SERVICE_REFUSED)
+        self.assertListEqual(
+            self.get_policy_program_params(),
+            [
+                "--requested-source=remote_domain",
+                "--",
+                self.domain_name,
+                "target_domain",
+                "qubes.Service",
+            ],
         )
 
     def test_qsb_089(self):

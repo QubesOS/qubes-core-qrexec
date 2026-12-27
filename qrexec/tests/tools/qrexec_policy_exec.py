@@ -512,3 +512,44 @@ def test_034_allow_policy_exec(policy, agent_service):
                 )
             ),
         ]
+
+
+def test_035_requested_source(policy, system_info, agent_service):
+    system_info["domains"]["remote-vm"] = {
+        "type": "RemoteVM",
+        "relayvm": "source",
+    }
+    policy.set_allow("test-vm1")
+    retval = qrexec_policy_exec.get_result(
+        [
+            "--requested-source",
+            "remote-vm",
+            "--",
+            "source",
+            "test-vm1",
+            "service+arg",
+        ]
+    )
+    assert retval == """user=user
+result=allow
+target=test-vm1
+target_uuid=uuid:42d488d0-1168-44eb-9829-81bde8f43065
+autostart=True
+requested_target=test-vm1
+policy_source=remote-vm"""
+    assert agent_service.mock_calls == []
+
+
+def test_036_requested_source_leading_dash(policy, agent_service):
+    policy.set_ask(["test-vm1", "test-vm2"])
+    retval = qrexec_policy_exec.get_result(
+        [
+            "--requested-source=--assume-yes-for-ask",
+            "--",
+            "source",
+            "test-vm1",
+            "service+arg",
+        ]
+    )
+    assert retval == "result=deny"
+    assert agent_service.mock_calls == [notify_call("deny")]
