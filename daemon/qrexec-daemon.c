@@ -1123,14 +1123,18 @@ static enum policy_response connect_daemon_socket(
             }
             if (close(fds[1]))
                 abort();
-            execl(policy_program,
-                    "qrexec-policy-exec",
-                    "--",
-                    remote_domain_name,
-                    target_domain,
-                    requested_service_name,
-                    NULL);
-            PERROR("execl");
+            char *argv[8] = { "qrexec-policy-exec" };
+            int argc = 1;
+            if (requested_source_domain && requested_source_domain[0])
+                argv[argc++] = xasprintf("--requested-source=%s",
+                                         requested_source_domain);
+            argv[argc++] = "--";
+            argv[argc++] = (char *)remote_domain_name;
+            argv[argc++] = (char *)target_domain;
+            argv[argc++] = (char *)requested_service_name;
+            argv[argc] = NULL;
+            execv(policy_program, argv);
+            PERROR("execv");
             daemon__exit(QREXEC_EXIT_PROBLEM);
         default:
             if (close(fds[1]))

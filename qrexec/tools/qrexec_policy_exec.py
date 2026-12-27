@@ -230,6 +230,11 @@ argparser.add_argument(
     action="append",
 )
 argparser.add_argument(
+    "--requested-source",
+    default=None,
+    help="Source qube requested by the relay VM",
+)
+argparser.add_argument(
     "args",
     nargs="*",
 )
@@ -274,6 +279,7 @@ def get_result(args: Optional[List[str]]) -> Union[str, int]:
             just_evaluate=just_evaluate,
             assume_yes_for_ask=parsed_args.assume_yes_for_ask,
             policy_cache=policy_cache,
+            requested_source=parsed_args.requested_source,
         )
     )
 
