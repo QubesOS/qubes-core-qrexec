@@ -1880,6 +1880,39 @@ class TC_40_evaluate(ParserTestCase):
         self.assertEqual(resolution.default_target, "@dispvm:default-dvm")
         self.assertEqual(resolution.request.target, "test-vm1")
 
+    def test_056_eval_dispvm_uuid_rule_above_anyvm(self):
+        match_uuid = "f3e538bd-4427-4697-bed7-45ef3270df21"
+        mismatch_uuid = "fa6d56e8-a89d-4106-aa62-22e172a43c8b"
+        for action, source, uuid, expected_rule, expected_type in [
+            ("deny", "test-vm3", match_uuid, 0, None),
+            ("ask", "test-vm3", match_uuid, 0, parser.AskResolution),
+            ("allow", "test-vm3", match_uuid, 0, parser.AllowResolution),
+            (
+                "deny",
+                "test-vm3",
+                mismatch_uuid,
+                1,
+                parser.AllowResolution,
+            ),
+            ("deny", "test-no-dvm", match_uuid, 1, None),
+        ]:
+            with self.subTest(action=action, source=source, uuid=uuid):
+                policy = parser.StringPolicy(policy=f"""\
+                    * * {source} @dispvm:uuid:{uuid} {action}
+                    * * @anyvm @dispvm allow""")
+                req = self.gen_req(source, "@dispvm")
+                self.assertEqual(
+                    policy.find_matching_rule(req),
+                    policy.rules[expected_rule],
+                )
+                if expected_type is None:
+                    with self.assertRaises(exc.AccessDenied):
+                        policy.evaluate(req)
+                    continue
+                resolution = policy.evaluate(req)
+                self.assertIsInstance(resolution, expected_type)
+                self.assertEqual(resolution.rule, policy.rules[expected_rule])
+
     def test_060_eval_to_dom0(self):
         policy = parser.StringPolicy(policy="""\
             * * test-vm3 @adminvm allow""")
