@@ -2772,6 +2772,63 @@ requested_target=test2-remotevm2
 service=qubesair.SSHProxy+test-remotevm1+test.Service+argument""",
         )
 
+    async def _execute_dom0_policy_source(self, policy_str, target, source):
+        request = parser.Request(
+            "test.Service",
+            "+argument",
+            "test-relayvm1",
+            target,
+            system_info=self.system_info,
+            requested_source=source,
+        )
+        resolution = parser.StringPolicy(policy=policy_str).evaluate(request)
+        if isinstance(resolution, parser.AskResolution):
+            resolution = resolution.handle_user_response(True, "dom0")
+        return await resolution.execute()
+
+    def test_137_execute_remotevm_to_dom0_policy_source(self):
+        cases = [
+            ("* * @anyvm dom0 allow", "dom0", "dom0"),
+            ("* * @anyvm @adminvm allow", "@adminvm", "@adminvm"),
+            (
+                "* * @anyvm uuid:00000000-0000-0000-0000-000000000000 allow",
+                "uuid:00000000-0000-0000-0000-000000000000",
+                "uuid:00000000-0000-0000-0000-000000000000",
+            ),
+            ("* * @anyvm @anyvm allow target=dom0", "test-vm2", "test-vm2"),
+            (
+                "* * test-remotevm1 @anyvm ask target=dom0",
+                "@default",
+                "@default",
+            ),
+        ]
+        for policy_str, target, requested_target in cases:
+            with self.subTest(target=target):
+                result = asyncio.run(
+                    self._execute_dom0_policy_source(
+                        policy_str, target, "test-remotevm1"
+                    )
+                )
+                self.assertEqual(
+                    result,
+                    "\n".join(
+                        [
+                            "user=DEFAULT",
+                            "result=allow",
+                            "target=dom0",
+                            "autostart=True",
+                            f"requested_target={requested_target}",
+                            "policy_source=test-remotevm1",
+                        ]
+                    ),
+                )
+        result = asyncio.run(
+            self._execute_dom0_policy_source(
+                "* * @anyvm dom0 allow", "dom0", ""
+            )
+        )
+        self.assertNotIn("policy_source", result)
+
 
 # class TC_30_Misc(qubes.tests.QubesTestCase):
 class TC_50_Misc(ParserTestCase):
