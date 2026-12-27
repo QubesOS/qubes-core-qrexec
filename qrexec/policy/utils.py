@@ -97,8 +97,8 @@ class PolicyCache:
         self.notifier = None
         self.watch_manager = None
 
-    def get_policy(self):
-        if self.outdated:
+    def get_policy(self, reload=False):
+        if self.outdated or reload:
             self.policy = parser.FilePolicy(policy_path=self.paths)
             self.outdated = False
 

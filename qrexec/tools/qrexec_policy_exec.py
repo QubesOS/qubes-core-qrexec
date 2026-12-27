@@ -54,6 +54,9 @@ class AssumeYesForAskResolution(parser.AskResolution):
 
 
 class AgentAskResolution(parser.AskResolution):
+    #: set by handle_request(), to evaluate the call again after the prompt
+    policy_cache: Optional[PolicyCache] = None
+
     async def execute(self) -> str:
         domains = self.request.system_info["domains"]
         guivm = domains[self.request.source]["guivm"]
@@ -101,13 +104,30 @@ class AgentAskResolution(parser.AskResolution):
             guivm, service, source_domain, params
         )
 
+        try:
+            system_info = utils.get_system_info()
+        except exc.QubesMgmtException as err:
+            raise exc.AccessDenied(
+                f"error getting system info: {err.exc_type}", notify=False
+            ) from err
+
+        if (
+            system_info["domains"].get(self.request.source, {}).get("guivm")
+            != guivm
+        ):
+            # the current GuiVM, if any, never asked, so do not notify it
+            raise exc.AccessDenied(
+                f"{guivm} is not the GuiVM of {self.request.source} any more",
+                notify=False,
+            )
+
         if ask_response == "deny":
             self.handle_user_response(False, None)
             assert False, "handle_user_response should throw"
 
         if ask_response.startswith("allow:"):
             target = ask_response[len("allow:") :]
-            resolution = self.handle_user_response(True, target)
+            resolution = self.reevaluate(system_info, target)
             return await resolution.execute()
 
         log = logging.getLogger("policy")
@@ -119,6 +139,33 @@ class AgentAskResolution(parser.AskResolution):
         self.handle_invalid_response()
         # pylint: disable=unreachable
         assert False, "handle_invalid_response should throw"
+
+    def reevaluate(
+        self, system_info: FullSystemInfo, target: str
+    ) -> parser.AllowResolution:
+        """Check the answer of the prompt against the current policy."""
+        request = self.request
+        # qrexec-policy-exec has no file watcher to mark the cache as outdated
+        if self.policy_cache is not None:
+            policy = self.policy_cache.get_policy(reload=True)
+        else:
+            policy = self.rule.policy
+        resolution = policy.evaluate(
+            parser.Request(
+                request.service,
+                request.argument,
+                request.relayvm or request.source,
+                request.target,
+                system_info=system_info,
+                allow_resolution_type=request.allow_resolution_type,
+                requested_source=request.requested_source,
+            )
+        )
+        if isinstance(resolution, parser.AskResolution):
+            return resolution.handle_user_response(True, target)
+        if resolution.target != target:
+            raise exc.AccessDenied(f"policy does not allow {target} any more")
+        return resolution
 
 
 class NotifyAllowedResolution(parser.AllowResolution):
@@ -387,6 +434,8 @@ async def handle_request(
             requested_source=requested_source,
         )
         resolution = policy.evaluate(request)
+        if isinstance(resolution, AgentAskResolution):
+            resolution.policy_cache = policy_cache
         return await resolution.execute()
 
     except exc.PolicySyntaxError as err:
