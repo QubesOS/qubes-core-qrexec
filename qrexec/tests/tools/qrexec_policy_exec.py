@@ -19,6 +19,9 @@
 # License along with this library; if not, see <https://www.gnu.org/licenses/>.
 #
 
+import asyncio
+import copy
+import logging
 from unittest import mock
 from pathlib import PosixPath
 
@@ -26,6 +29,8 @@ import pytest
 
 from qrexec.exc import AccessDenied
 from qrexec import QREXEC_CLIENT
+from qrexec.policy import parser
+from qrexec.policy.utils import PolicyCache
 from qrexec.tools import qrexec_policy_exec
 
 # Disable warnings that conflict with Pytest's use of fixtures.
@@ -512,3 +517,173 @@ def test_034_allow_policy_exec(policy, agent_service):
                 )
             ),
         ]
+
+
+@pytest.fixture
+def system_info_per_call(system_info):
+    """
+    Make every get_system_info() call return a new object, as qubesd does,
+    so that a change made later is not visible in what was read before.
+    """
+
+    with mock.patch(
+        "qrexec.utils.get_system_info",
+        side_effect=lambda: copy.deepcopy(system_info),
+    ):
+        yield
+
+
+def get_result_with_held_prompt(
+    agent_service, change=None, target="test-vm1", answer=None
+):
+    """
+    Get the result of a call whose prompt the GuiVM holds: it runs change(),
+    if given, and only then answers with target or the given answer.
+    """
+
+    async def ask(_guivm, service, *_args):
+        if service == "policy.Ask":
+            if change:
+                change()
+            return answer if answer is not None else "allow:" + target
+        return ""
+
+    agent_service.side_effect = ask
+    return qrexec_policy_exec.get_result(["source", "test-vm1", "service+arg"])
+
+
+def test_040_ask_policy_denies_while_asking(policy, agent_service):
+    policy.set_ask(["test-vm1", "test-vm2"])
+    denying_policy = MockPolicy()
+    denying_policy.set_deny()
+    # the policy files read after the answer differ from the ones read before
+    parser.FilePolicy.side_effect = [policy, denying_policy]
+    retval = get_result_with_held_prompt(agent_service)
+    assert retval == "result=deny"
+    assert agent_service.mock_calls == [
+        ask_call(),
+        notify_call("deny"),
+    ]
+
+
+def test_041_ask_tag_removed_while_asking(
+    system_info, system_info_per_call, agent_service
+):
+    source = system_info["domains"]["source"]
+    source["tags"] = ["tag"]
+    parser.FilePolicy.return_value = parser.StringPolicy(
+        policy="service * @tag:tag test-vm1 ask"
+    )
+    retval = get_result_with_held_prompt(agent_service, source["tags"].clear)
+    assert retval == "result=deny"
+    assert [call.args[1] for call in agent_service.mock_calls] == [
+        "policy.Ask",
+        "policy.Notify",
+    ]
+
+
+@pytest.mark.parametrize("answer", ["allow:test-vm1", "deny", "garbage", ""])
+def test_042_ask_guivm_changed_while_asking(
+    policy, system_info, system_info_per_call, agent_service, answer
+):
+    policy.set_ask(["test-vm1", "test-vm2"], notify=True)
+    source = system_info["domains"]["source"]
+    retval = get_result_with_held_prompt(
+        agent_service, lambda: source.update(guivm="dom0"), answer=answer
+    )
+    assert retval == "result=deny"
+    assert agent_service.mock_calls == [ask_call()]
+
+
+def test_043_ask_target_tag_removed_while_asking(
+    system_info, system_info_per_call, agent_service
+):
+    for domain in system_info["domains"].values():
+        domain["tags"] = []
+    system_info["domains"]["test-vm1"]["tags"] = ["tag"]
+    parser.FilePolicy.return_value = parser.StringPolicy(
+        policy="service * source @tag:tag ask"
+    )
+    retval = get_result_with_held_prompt(
+        agent_service,
+        system_info["domains"]["test-vm1"]["tags"].clear,
+    )
+    assert retval == "result=deny"
+    assert [call.args[1] for call in agent_service.mock_calls] == [
+        "policy.Ask",
+        "policy.Notify",
+    ]
+
+
+def test_047_ask_target_removed_while_asking(
+    system_info, system_info_per_call, agent_service
+):
+    parser.FilePolicy.return_value = parser.StringPolicy(
+        policy="service * source test-vm1 ask"
+    )
+    retval = get_result_with_held_prompt(
+        agent_service,
+        lambda: system_info["domains"].pop("test-vm1"),
+    )
+    assert retval == "result=deny"
+    assert [call.args[1] for call in agent_service.mock_calls] == [
+        "policy.Ask",
+        "policy.Notify",
+    ]
+
+
+@pytest.mark.parametrize(
+    "options, target",
+    [
+        ("target=test-vm2", "test-vm2"),
+        ("default_target=test-vm2", "test-vm2"),
+        ("target=dom0", "dom0"),
+        ("", "@dispvm:test-vm3"),
+    ],
+)
+def test_044_ask_real_policy_unchanged_while_asking(
+    options, target, agent_service
+):
+    parser.FilePolicy.return_value = parser.StringPolicy(
+        policy=f"service * source @anyvm ask {options}"
+    )
+    retval = get_result_with_held_prompt(agent_service, target=target)
+    assert f"target={target}" in retval.splitlines()
+
+
+@pytest.mark.parametrize(
+    "target, result", [("test-vm2", "allow"), ("test-vm1", "deny")]
+)
+def test_045_ask_changed_to_allow_while_asking(
+    policy, agent_service, target, result
+):
+    policy.set_ask(["test-vm1", "test-vm2"])
+    parser.FilePolicy.side_effect = [
+        policy,
+        parser.StringPolicy(
+            policy="service * source @anyvm allow target=test-vm2"
+        ),
+    ]
+    retval = get_result_with_held_prompt(agent_service, target=target)
+    assert f"result={result}" in retval.splitlines()
+
+
+def test_046_ask_remotevm_source_while_asking(
+    policy, system_info, agent_service
+):
+    system_info["domains"]["remote"] = dict(
+        system_info["domains"]["source"], type="RemoteVM", relayvm="source"
+    )
+    policy.set_ask(["test-vm1", "test-vm2"])
+    agent_service.return_value = "allow:test-vm1"
+    result = asyncio.run(
+        qrexec_policy_exec.handle_request(
+            "source",
+            "test-vm1",
+            "service+arg",
+            logging.getLogger("policy"),
+            policy_cache=PolicyCache(),
+            requested_source="remote",
+        )
+    )
+    assert "policy_source=remote" in result.splitlines()
