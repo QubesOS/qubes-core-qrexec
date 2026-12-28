@@ -466,7 +466,7 @@ class IntendedTarget(VMToken):
 
 
 class WildcardVM(Source, Target):
-    # any, including AdminVM
+    # any, including AdminVM; stubdomains (<name>-dm) only match by name
 
     # pylint: disable=missing-docstring,unused-argument
     EXACT = "*"
@@ -478,7 +478,7 @@ class WildcardVM(Source, Target):
         system_info: FullSystemInfo,
         source: Optional[VMToken] = None,
     ) -> bool:
-        return True
+        return not other.endswith("-dm")
 
     def expand(self, *, system_info: FullSystemInfo) -> Iterable[VMToken]:
         for name, domain in system_info["domains"].items():
@@ -527,7 +527,7 @@ class AnyVM(Source, Target):
         system_info: FullSystemInfo,
         source: Optional[VMToken] = None,
     ) -> bool:
-        return not is_dom0(other)
+        return not is_dom0(other) and not other.endswith("-dm")
 
     def expand(self, *, system_info: FullSystemInfo) -> Iterable[VMToken]:
         for name, domain in system_info["domains"].items():

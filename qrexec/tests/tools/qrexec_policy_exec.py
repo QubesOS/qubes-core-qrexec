@@ -180,7 +180,7 @@ def agent_service():
         yield mock_call_socket_service
 
 
-def notify_call(resolution, *, argument="+arg"):
+def notify_call(resolution, *, argument="+arg", source="source"):
     """
     Mock call() object for policy.Notify.
     """
@@ -192,7 +192,7 @@ def notify_call(resolution, *, argument="+arg"):
         {
             "resolution": resolution,
             "service": "service",
-            "source": "source",
+            "source": source,
             "argument": argument,
             "target": "test-vm1",
         },
@@ -281,6 +281,17 @@ target_uuid=uuid:42d488d0-1168-44eb-9829-81bde8f43065
 autostart=True
 requested_target=test-vm1"""
     assert agent_service.mock_calls == []
+
+
+def test_005_allow_notify_stubdomain(policy, agent_service):
+    policy.set_allow("test-vm1", notify=True)
+    retval = qrexec_policy_exec.get_result(
+        ["source-dm", "test-vm1", "service+arg"]
+    )
+    assert "result=allow\n" in retval
+    assert agent_service.mock_calls == [
+        notify_call("allow", source="source-dm"),
+    ]
 
 
 def test_010_ask_allow(policy, agent_service):
@@ -425,6 +436,21 @@ def test_022_deny_no_guivm(policy, system_info, agent_service):
     )
     assert retval == "result=deny"
     assert agent_service.mock_calls == []
+
+
+# only the stubdomain of an existing qube has a GuiVM to notify
+@pytest.mark.parametrize(
+    "source,calls",
+    [
+        ("source-dm", [notify_call("deny", source="source-dm")]),
+        ("gone-dm", []),
+    ],
+)
+def test_023_deny_stubdomain(policy, agent_service, source, calls):
+    policy.set_deny()
+    retval = qrexec_policy_exec.get_result([source, "test-vm1", "service+arg"])
+    assert retval == "result=deny"
+    assert agent_service.mock_calls == calls
 
 
 def test_030_just_evaluate_allow(policy, agent_service):
