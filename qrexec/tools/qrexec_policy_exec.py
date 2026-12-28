@@ -36,6 +36,12 @@ from ..server import call_socket_service
 from ..utils import FullSystemInfo
 
 
+def _get_source_guivm(domains: utils.SystemInfo, source: str) -> Optional[str]:
+    """Return the GuiVM of source; a stubdomain uses its qube's GuiVM"""
+    info = domains.get(source) or domains.get(source.removesuffix("-dm"))
+    return info["guivm"] if info else None
+
+
 class JustEvaluateAllowResolution(parser.AllowResolution):
     async def execute(self) -> str:
         return "result=allow"
@@ -123,12 +129,9 @@ class AgentAskResolution(parser.AskResolution):
 
 class NotifyAllowedResolution(parser.AllowResolution):
     async def execute(self) -> str:
-        try:
-            guivm = self.request.system_info["domains"][self.request.source][
-                "guivm"
-            ]
-        except KeyError:
-            guivm = None
+        guivm = _get_source_guivm(
+            self.request.system_info["domains"], self.request.source
+        )
 
         if self.notify:
             if guivm:
@@ -396,7 +399,7 @@ async def handle_request(
         log.info("%s denied: %s", log_prefix, err)
 
         if err.notify and not just_evaluate:
-            guivm = system_info["domains"][source]["guivm"]
+            guivm = _get_source_guivm(system_info["domains"], source)
             if guivm:
                 await notify(
                     guivm,
