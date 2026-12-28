@@ -600,6 +600,8 @@ class TC_00_VMToken(ParserTestCase):
             ("*", "test-vm1", True),
             ("*", "@dispvm", True),
             ("*", "@adminvm", True),
+            ("*", "@default", True),
+            ("*", "@dispvm:default-dvm", True),
             ("@default", "no-such-vm", True),
             ("@default", "test-vm1\n", True),
             ("@default", "test-vm1  ", True),
@@ -1646,6 +1648,22 @@ class TC_40_evaluate(ParserTestCase):
         with self.assertRaises(exc.AccessDenied) as e:
             policy.evaluate(self.gen_req("test-vm1", "test-vm2"))
         self.assertFalse(e.exception.notify)
+
+    def test_002_stubdomain_source(self):
+        policy = parser.StringPolicy(policy="""\
+            * * test-vm1-dm test-vm2 allow
+            * * @tag:tag1 @anyvm deny
+            * * @anyvm @anyvm allow
+            * * * * allow""")
+
+        # a rule naming the stubdomain applies to it
+        resolution = policy.evaluate(self.gen_req("test-vm1-dm", "test-vm2"))
+        self.assertIs(resolution.rule, policy.rules[0])
+
+        # @anyvm and * don't, also not to get around its qube's deny
+        for target in ("test-vm3", "dom0"):
+            with self.assertRaises(exc.AccessDenied):
+                policy.evaluate(self.gen_req("test-vm1-dm", target))
 
     def test_030_eval_simple(self):
         policy = parser.StringPolicy(policy="""\
