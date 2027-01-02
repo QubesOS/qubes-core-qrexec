@@ -21,10 +21,11 @@ import io
 import os
 import re
 import shutil
-import unittest
+import unittest.mock
 
 import pytest
 
+from qrexec.policy.admin import MAX_PAYLOAD_SIZE
 from qrexec.tools.qubes_policy_admin import main
 
 
@@ -40,7 +41,8 @@ class TestPolicyAdminTool:
         service = "policy.List"
         stdin_patch = io.TextIOBase()
         payload = stdin
-        stdin_patch.buffer = io.BytesIO(payload)  # type: ignore[attr-defined]
+        self.stdin_buffer = io.BytesIO(payload)
+        stdin_patch.buffer = self.stdin_buffer  # type: ignore[attr-defined]
         os.environ.update(
             {
                 "QREXEC_SERVICE_FULL_NAME": service,
@@ -110,3 +112,13 @@ class TestPolicyAdminTool:
             expected_stdout="^file1\nfile2\n$",
             expected_stderr="",
         )
+
+    def test_tool_admin_payload_too_large(self, setup_dirs):
+        # pylint: disable=unused-argument
+        self._call_api(
+            stdin=b"x" * (MAX_PAYLOAD_SIZE + 4096),
+            expected_stderr="PolicyAdminProtocolException",
+            exc=SystemExit,
+        )
+        # one byte past the limit is enough to refuse, the rest stays unread
+        assert self.stdin_buffer.tell() == MAX_PAYLOAD_SIZE + 1

@@ -28,6 +28,7 @@ import sys
 import logging
 
 from ..policy.admin import (
+    MAX_PAYLOAD_SIZE,
     PolicyAdmin,
     PolicyAdminException,
 )
@@ -53,7 +54,8 @@ def main():
     else:
         service_name, argument = service_full_name, ""
 
-    payload = sys.stdin.buffer.read()
+    # Read one byte past the limit, so that handle_request() sees it exceeded.
+    payload = sys.stdin.buffer.read(MAX_PAYLOAD_SIZE + 1)
 
     admin = PolicyAdmin(policy_path)
     try:

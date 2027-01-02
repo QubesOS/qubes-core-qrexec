@@ -18,6 +18,7 @@
 #
 
 from pathlib import Path
+import functools
 import importlib.machinery
 import io
 import os
@@ -28,6 +29,7 @@ from unittest import mock
 import pytest
 
 from qrexec.policy.admin import (
+    MAX_PAYLOAD_SIZE,
     PolicyAdmin,
     PolicyAdminFileNotFoundException,
     PolicyAdminInvalidFileNameException,
@@ -283,7 +285,17 @@ def test_api_get_files(policy_dir, api):
         api.handle_request("policy.GetFiles", "service+param", b"")
 
 
-def register_argument(policy_dir, runtime_dir, service, argument):
+def test_api_payload_size_limit(policy_dir, api):
+    policy = b"#" * (MAX_PAYLOAD_SIZE - len(b"new\n"))
+    api.handle_request("policy.Replace", "file1", b"new\n" + policy)
+    assert (policy_dir / "file1.policy").read_bytes() == policy
+
+    with pytest.raises(PolicyAdminProtocolException):
+        api.handle_request("policy.Replace", "file2", b"new\n" + policy + b"#")
+    assert not (policy_dir / "file2.policy").exists()
+
+
+def register_argument(policy_dir, runtime_dir, service, argument, **limits):
     script = (
         Path(__file__).resolve().parents[3]
         / "qubes-rpc-dom0"
@@ -304,6 +316,7 @@ def register_argument(policy_dir, runtime_dir, service, argument):
             module,
             POLICYPATH=policy_dir,
             POLICY_FILE=policy_dir / "60-registered-arguments.policy",
+            **limits,
         ),
         mock.patch.multiple(
             "qrexec.policy.parser",
@@ -339,3 +352,51 @@ def test_register_argument_invalid_service(
     assert exc.value.code == 1
     assert not (policy_dir / "60-registered-arguments.policy").exists()
     assert reason in caplog.text
+
+
+def test_register_argument_many(policy_dir, tmp_path):
+    keys = [f"{i:032x}" for i in range(50)]
+    for key in keys:
+        register_argument(
+            policy_dir, tmp_path, "u2f.Authenticate", key.encode()
+        )
+    policy = (policy_dir / "60-registered-arguments.policy").read_text()
+    assert policy.splitlines() == [
+        f"u2f.Authenticate +{key} work sys-usb allow" for key in keys
+    ]
+
+
+def test_register_argument_file_full(policy_dir, tmp_path, caplog):
+    policy_file = policy_dir / "60-registered-arguments.policy"
+    rule_size = len("u2f.Authenticate +KEY1 work sys-usb allow\n")
+    register = functools.partial(
+        register_argument,
+        policy_dir,
+        tmp_path,
+        "u2f.Authenticate",
+        MAX_POLICY_FILE_SIZE=2 * rule_size,
+    )
+    register(b"KEY1")
+
+    # the file is not full yet, but this rule does not fit
+    with pytest.raises(SystemExit):
+        register(b"LONGER_KEY2")
+    assert policy_file.stat().st_size == rule_size
+
+    # this one fills the file exactly
+    register(b"KEY2")
+    assert policy_file.stat().st_size == 2 * rule_size
+
+    with pytest.raises(SystemExit) as exc:
+        register(b"KEY3")
+    assert exc.value.code == 1
+    assert policy_file.stat().st_size == 2 * rule_size
+    assert caplog.records[-1].levelname == "ERROR"
+
+
+def test_register_argument_log_is_short(policy_dir, tmp_path, caplog):
+    argument = b"A" * 65000
+    register_argument(policy_dir, tmp_path, "u2f.Authenticate", argument)
+    with pytest.raises(SystemExit):
+        register_argument(policy_dir, tmp_path, "u2f.Authenticate", argument)
+    assert len(caplog.text) < 1000

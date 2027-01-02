@@ -48,6 +48,8 @@ It will generate, for argument ``EXAMPLE``:
     :caption: /etc/qubes/policy.d/60-registered-arguments.policy
 
     example.Perform +EXAMPLE frontendvm backendvm allow
+
+Registering fails when this file would grow over ``MAX_POLICY_FILE_SIZE`` bytes.
 """
 import contextlib
 import fcntl
@@ -66,6 +68,12 @@ POLICY_RULE = '{service} +{argument} {frontend} {backend} allow\n'
 
 # core-qrexec/qrexec-lib/qrexec.h
 MAX_ARGUMENT_LEN = 65000
+
+# The policy is parsed again when it changes. A registration is ~100 bytes.
+MAX_POLICY_FILE_SIZE = 1024 * 1024
+
+# An argument can be 65000 bytes long, so log only the start of it.
+MAX_LOGGED_ARGUMENT_LEN = 64
 
 # core-qrexec/daemon/qrexec-daemon.c
 VALID_CHARS = set(map(ord, string.ascii_letters + string.digits + '-._+'))
@@ -124,6 +132,7 @@ def main():
     argument = untrusted_argument
     del untrusted_argument
     argument = argument.decode('ascii', errors='strict')
+    logged_argument = argument[:MAX_LOGGED_ARGUMENT_LEN]
 
     logging.debug('%s %s → %s argument %s',
             rpcname, frontend, backend, argument)
@@ -134,7 +143,7 @@ def main():
         for rule in policy.rules:
             if rule.service == rpcname and rule.argument == "+" + argument:
                 die('%s: %s → %s %s argument failed: argument already registered',
-                    rpcname, frontend, backend, argument)
+                    rpcname, frontend, backend, logged_argument)
         rule = POLICY_RULE.format(
             service=rpcname,
             argument=argument,
@@ -144,10 +153,15 @@ def main():
             Rule.from_line(policy, rule, filepath=POLICY_FILE, lineno=None)
         except PolicySyntaxError as err:
             die('%s: %s → %s %s argument failed: %s',
-                rpcname, frontend, backend, argument, err)
+                rpcname, frontend, backend, logged_argument, err)
         with open(str(POLICY_FILE), 'a') as file:
+            size = os.fstat(file.fileno()).st_size
+            if size + len(rule) > MAX_POLICY_FILE_SIZE:
+                die('%s: %s → %s %s argument failed: %s would exceed %d bytes',
+                    rpcname, frontend, backend, logged_argument, POLICY_FILE,
+                    MAX_POLICY_FILE_SIZE)
             logging.warning('%s: %s → %s %s argument allowed',
-                rpcname, frontend, backend, argument)
+                rpcname, frontend, backend, logged_argument)
             logging.debug('%s: %s → %s %s adding rule %r',
                 rpcname, frontend, backend, rule)
             file.write(rule)
