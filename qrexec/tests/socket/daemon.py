@@ -917,6 +917,27 @@ class TestClient(unittest.TestCase):
         # Should always return remote exit code.
         self.assertEqual(self.client.returncode, 42)
 
+    def test_run_vm_command_from_dom0_bad_exit_code(self):
+        target_daemon = self.connect_daemon(42, "target_domain")
+        self.start_client(
+            ["-d", "target_domain", "-l", "exit 44", "user:command"]
+        )
+        target_daemon.accept()
+        target_daemon.handshake(QREXEC_PROTOCOL_V3)
+        target_daemon.recv_message()
+        target_daemon.send_message(
+            qrexec.MSG_EXEC_CMDLINE, struct.pack("<LL", 42, 513)
+        )
+        target = self.connect_target(42, 513)
+        target.handshake()
+        target.send_message(qrexec.MSG_DATA_STDOUT, b"")
+        target.send_message(qrexec.MSG_DATA_EXIT_CODE, struct.pack("<L", 256))
+        self.client.wait()
+
+        # Must not be 0: the local command failed and the exit code is not
+        # valid.
+        self.assertEqual(self.client.returncode, 255)
+
     def test_run_vm_command_and_connect_vm(self):
         cmd = "user:command"
         request_id = "SOCKET11"

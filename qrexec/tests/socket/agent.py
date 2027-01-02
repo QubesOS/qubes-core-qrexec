@@ -1889,6 +1889,31 @@ read < "$1"
         # qfile-agent fails.
         self.assertEqual(self.client.returncode, 1)
 
+    def _test_run_client_bad_exit_code(self, data, local_program=None):
+        target_client = self.run_service(local_program=local_program)
+        target_client.send_message(qrexec.MSG_DATA_STDOUT, b"")
+        target_client.send_message(qrexec.MSG_DATA_EXIT_CODE, data)
+        target_client.close()
+        self.client.wait()
+        self.assertEqual(self.client.returncode, 255)
+
+    def test_run_client_exit_code_out_of_range(self):
+        self._test_run_client_bad_exit_code(struct.pack("<L", 256))
+
+    def test_run_client_exit_code_negative(self):
+        self._test_run_client_bad_exit_code(struct.pack("<l", -256))
+
+    def test_run_client_exit_code_too_short(self):
+        self._test_run_client_bad_exit_code(b"\0\0")
+
+    def test_run_client_exit_code_too_long(self):
+        self._test_run_client_bad_exit_code(struct.pack("<LL", 0, 0))
+
+    def test_run_client_with_local_proc_bad_exit_code(self):
+        self._test_run_client_bad_exit_code(
+            struct.pack("<L", 256), local_program=["/bin/false"]
+        )
+
     def test_run_client_with_local_proc_refused(self):
         server = self.connect_server()
         flag_file = os.path.join(self.tempdir, "flag")
