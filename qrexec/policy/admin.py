@@ -31,6 +31,9 @@ from .parser import ValidateParser, FilePolicy, get_invalid_characters
 from ..exc import PolicySyntaxError
 from .. import RPCNAME_ALLOWED_CHARSET
 
+# A request payload is a token and a whole policy file.
+MAX_PAYLOAD_SIZE = 1024 * 1024
+
 
 class PolicyAdminException(Exception):
     """
@@ -119,6 +122,11 @@ class PolicyAdmin:
 
         Throws PolicyAdminException in case of user error.
         """
+
+        if len(payload) > MAX_PAYLOAD_SIZE:
+            raise PolicyAdminProtocolException(
+                "Payload is larger than {} bytes".format(MAX_PAYLOAD_SIZE)
+            )
 
         if not all(char in RPCNAME_ALLOWED_CHARSET for char in arg):
             raise PolicyAdminProtocolException(
