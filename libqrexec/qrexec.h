@@ -174,7 +174,7 @@ enum {
     MSG_DATA_STDOUT,
     /* stderr VM->dom0 */
     MSG_DATA_STDERR,
-    /* VM process exit code VM->dom0 (uint32_t) */
+    /* VM process exit code VM->dom0 (uint32_t, 0-255) */
     MSG_DATA_EXIT_CODE,
 };
 

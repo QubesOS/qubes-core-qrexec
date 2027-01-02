@@ -128,12 +128,20 @@ int handle_remote_data_v2(
 
                 /* remote process exited, so there is no sense to send any data
                  * to it */
-                if (hdr.len < sizeof(*status)) {
-                    LOG(ERROR, "MSG_DATA_EXIT_CODE too short: %u < %zu",
+                if (hdr.len != sizeof(*status)) {
+                    LOG(ERROR, "MSG_DATA_EXIT_CODE has invalid length: %u != %zu",
                         hdr.len, sizeof(*status));
                     *status = 255;
-                } else
+                } else {
                     memcpy(status, buf, sizeof(*status));
+                    /* The caller returns this as its exit code and exit()
+                     * keeps only the low 8 bits: 256 would look like success. */
+                    if (*status < 0 || *status > 255) {
+                        LOG(ERROR, "MSG_DATA_EXIT_CODE out of range: %d",
+                            *status);
+                        *status = 255;
+                    }
+                }
                 rc = REMOTE_EXITED;
                 goto out;
             default:
